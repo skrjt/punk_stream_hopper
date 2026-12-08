@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:punk_windows/punk_windows.dart';
 import 'package:stream_core/stream_core.dart';
+import 'package:stream_lan/stream_lan.dart';
 
 import '../media/desktop_media.dart';
 import 'lan_desktop_platform.dart';
@@ -11,12 +14,19 @@ final class WindowsRemoteDesktopPlatform
     required this._controls,
     required super.discovery,
     super.trust,
+    super.viewerDisplay,
   });
 
   final WindowsDesktopControls _controls;
 
   @override
-  Future<ScreenCaptureSource> pinInputTarget(StreamProfile profile) async {
+  Future<ScreenCaptureSource> pinInputTarget(
+    StreamProfile profile,
+    StreamDisplayMode displayMode,
+  ) async {
+    if (displayMode == StreamDisplayMode.extended) {
+      throw const SignalException(HttpStatus.notImplemented);
+    }
     final display = await _controls.primaryDisplay();
     await _controls.pinInputTarget(
       deviceName: display.deviceName,

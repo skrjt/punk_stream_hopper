@@ -58,14 +58,22 @@ class _StreamProfileFieldsState extends State<StreamProfileFields> {
         orElse: () => _FrameRate.auto,
       );
 
-  StreamProfile? get _profile =>
-      _resolution == _Resolution.auto && _frameRate == _FrameRate.auto
-      ? null
-      : (
-          width: _resolution.width,
-          height: _resolution.height,
-          fps: _frameRate.fps,
-        );
+  StreamProfile? get _profile {
+    if (_resolution == _Resolution.auto) {
+      if (_frameRate == _FrameRate.auto) return null;
+      final size = View.of(context).display.size;
+      return viewerStreamProfile(
+        width: size.width,
+        height: size.height,
+        fps: _frameRate.fps,
+      );
+    }
+    return (
+      width: _resolution.width,
+      height: _resolution.height,
+      fps: _frameRate.fps,
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Row(

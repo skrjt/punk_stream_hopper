@@ -10,14 +10,18 @@ public enum PunkVirtualDisplayHelper {
   public static func runIfRequested() -> Bool {
     let arguments = CommandLine.arguments
     guard arguments.count > 1, arguments[1] == argument else { return false }
-    guard arguments.count == 4, let width = UInt32(arguments[2]),
-      let height = UInt32(arguments[3])
+    guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "primary"),
+      let width = UInt32(arguments[2]), let height = UInt32(arguments[3])
     else { return true }
 
     autoreleasepool {
       do {
         let display = try PunkVirtualDisplay(
           pixelWidth: width, pixelHeight: height, hiDPI: width == 3840)
+        if arguments.count == 5, !useAsPrimary(display.displayID) {
+          NSLog("Punk virtual display: WindowServer rejected the primary display layout")
+          return
+        }
         FileHandle.standardOutput.write(Data("\(display.displayID)\n".utf8))
         // The pipe closes automatically if the app exits or crashes.
         withExtendedLifetime(display) {
@@ -29,6 +33,40 @@ public enum PunkVirtualDisplayHelper {
     }
     return true
   }
+
+  private static func useAsPrimary(_ display: CGDirectDisplayID) -> Bool {
+    guard let online = onlineDisplayIDs() else { return false }
+    let physical = online.filter { $0 != display }
+    if physical.isEmpty { return CGMainDisplayID() == display }
+
+    var configuration: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration
+    else { return false }
+    for follower in physical {
+      if CGConfigureDisplayMirrorOfDisplay(configuration, follower, display) != .success {
+        CGCancelDisplayConfiguration(configuration)
+        return false
+      }
+    }
+    // The configuration belongs to this helper. WindowServer restores the login layout
+    // when it exits, including when the app crashes and closes the lifetime pipe.
+    return CGCompleteDisplayConfiguration(configuration, .forAppOnly) == .success
+      && isPrimaryWorkspace(display)
+  }
+}
+
+private func onlineDisplayIDs() -> [CGDirectDisplayID]? {
+  var count: UInt32 = 0
+  guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return nil }
+  var displays = [CGDirectDisplayID](repeating: kCGNullDirectDisplay, count: Int(count))
+  guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return nil }
+  return Array(displays.prefix(Int(count)))
+}
+
+func isPrimaryWorkspace(_ display: CGDirectDisplayID) -> Bool {
+  CGMainDisplayID() == display && onlineDisplayIDs()?.allSatisfy {
+    $0 == display || CGDisplayMirrorsDisplay($0) == display
+  } == true
 }
 
 final class VirtualDisplayProcess {
@@ -36,10 +74,12 @@ final class VirtualDisplayProcess {
   private let output = Pipe()
   private var lifetime: FileHandle?
 
-  init(width: Int, height: Int) throws {
+  init(width: Int, height: Int, primary: Bool) throws {
     let input = Pipe()
     process.executableURL = Bundle.main.executableURL
-    process.arguments = [PunkVirtualDisplayHelper.argument, String(width), String(height)]
+    var arguments = [PunkVirtualDisplayHelper.argument, String(width), String(height)]
+    if primary { arguments.append("primary") }
+    process.arguments = arguments
     process.standardInput = input
     process.standardOutput = output
     process.standardError = FileHandle.standardError
@@ -86,5 +126,9 @@ final class VirtualDisplayProcess {
       try? await Task.sleep(nanoseconds: 50_000_000)
     }
     if process.isRunning { process.terminate() }
+    for _ in 0..<20 {
+      if !process.isRunning { return }
+      try? await Task.sleep(nanoseconds: 50_000_000)
+    }
   }
 }

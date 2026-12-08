@@ -7,6 +7,17 @@ import 'desktop_controller.dart';
 import 'stream_profile_fields.dart';
 import 'workspace_panel.dart';
 
+enum _DisplayChoice {
+  automatic('Авто', null),
+  primary('Основной дисплей', StreamDisplayMode.primary),
+  extended('Отдельный виртуальный дисплей', StreamDisplayMode.extended);
+
+  const _DisplayChoice(this.label, this.mode);
+
+  final String label;
+  final StreamDisplayMode? mode;
+}
+
 class PairingDialog extends StatefulWidget {
   const PairingDialog({
     required this.controller,
@@ -31,7 +42,13 @@ class _PairingDialogState extends State<PairingDialog> {
   String? _pairingCode;
   Completer<bool>? _confirmation;
   String? _errorMessage;
+  _DisplayChoice _display = _DisplayChoice.automatic;
   StreamProfile? _profile;
+
+  bool get _trusted {
+    final address = widget.device?.address;
+    return address != null && widget.controller.isTrustedDiscovered(address);
+  }
 
   @override
   void dispose() {
@@ -46,7 +63,7 @@ class _PairingDialogState extends State<PairingDialog> {
     canPop: !_isConnecting,
     child: AlertDialog(
       scrollable: true,
-      title: const Text('Сопряжение с ПК'),
+      title: Text(_trusted ? 'Подключение к ПК' : 'Сопряжение с ПК'),
       content: SizedBox(width: 440, child: _buildFields(context)),
       actions: [
         TextButton(
@@ -79,7 +96,7 @@ class _PairingDialogState extends State<PairingDialog> {
               label: Text(
                 _isConnecting
                     ? 'Подключение…'
-                    : _useInvitation
+                    : _useInvitation || _trusted
                     ? 'Подключиться'
                     : 'Запросить доступ',
               ),
@@ -153,8 +170,32 @@ class _PairingDialogState extends State<PairingDialog> {
               helperText: 'Адрес из кода используется, если поле пустое.',
             ),
           ),
-        ] else
+        ] else if (!_trusted)
           const Text('На другом ПК нужно ввести код сопряжения.'),
+        const SizedBox(height: 14),
+        DropdownButtonFormField<_DisplayChoice>(
+          initialValue: _display,
+          decoration: const InputDecoration(
+            labelText: 'Дисплей хоста',
+            helperText:
+                'Windows-хост передаёт основной экран. Отдельный виртуальный '
+                'дисплей доступен на macOS.',
+            helperMaxLines: 3,
+          ),
+          isExpanded: true,
+          items: [
+            for (final option in _DisplayChoice.values)
+              DropdownMenuItem(
+                value: option,
+                child: Text(option.label, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: _isConnecting
+              ? null
+              : (option) {
+                  if (option != null) setState(() => _display = option);
+                },
+        ),
         const SizedBox(height: 14),
         StreamProfileFields(
           key: const ValueKey('connectionStreamProfile'),
@@ -199,12 +240,14 @@ class _PairingDialogState extends State<PairingDialog> {
         await widget.controller.connect(
           _applyAddress(invitation),
           profile: _profile,
+          displayMode: _display.mode,
           confirm: _confirmPairing,
         );
       } else {
         await widget.controller.connectDiscovered(
           widget.device!.address,
           profile: _profile,
+          displayMode: _display.mode,
           confirm: _confirmPairing,
         );
       }

@@ -20,7 +20,12 @@ final class SignalHost {
   SignalHost._(this._server, this._invitation, this._onOffer);
 
   final HttpServer _server;
-  final Future<String> Function(String offer, StreamProfile? profile) _onOffer;
+  final Future<String> Function(
+    String offer,
+    StreamProfile? profile,
+    StreamDisplayMode? displayMode,
+  )
+  _onOffer;
 
   /// Приглашение для UI. При сопряжении оно только открывает запрос доступа.
   PairingInvitation get invitation => _manualInvitation ?? _invitation;
@@ -38,6 +43,12 @@ final class SignalHost {
     required String advertisedAddress,
     required Future<String> Function(String offer, StreamProfile? profile)
     onOffer,
+    Future<String> Function(
+      String offer,
+      StreamProfile? profile,
+      StreamDisplayMode? displayMode,
+    )?
+    onDisplayOffer,
     LanPairingConfiguration? pairing,
   }) async {
     final server = await HttpServer.bind(bindAddress, 0);
@@ -46,7 +57,17 @@ final class SignalHost {
         address: advertisedAddress,
         port: server.port,
       );
-      final host = SignalHost._(server, invitation, onOffer);
+      final host = SignalHost._(
+        server,
+        invitation,
+        onDisplayOffer ??
+            (offer, profile, displayMode) {
+              if (displayMode != null) {
+                throw const SignalException(HttpStatus.notImplemented);
+              }
+              return onOffer(offer, profile);
+            },
+      );
       if (pairing != null) {
         host._manualInvitation = host._newInvitation();
         host._pairing = LanPairingHost(
@@ -148,11 +169,12 @@ final class SignalHost {
               'proof': final String proof,
             }
         when _noncePattern.hasMatch(nonce) && offer.isNotEmpty) {
+      final displayMode = _readDisplayMode(fields);
       if (!_invitation.verifies(
         signature: proof,
-        role: 'offer',
+        role: _offerRole(displayMode),
         nonce: nonce,
-        description: offer,
+        description: _offerDescription(offer, displayMode, fields['profile']),
       )) {
         throw const SignalException(HttpStatus.forbidden);
       }
@@ -163,7 +185,7 @@ final class SignalHost {
       _invitationState = .negotiating;
       final String answer;
       try {
-        answer = await _onOffer(offer, profile);
+        answer = await _onOffer(offer, profile, displayMode);
       } catch (_) {
         _invitationState = .available;
         rethrow;
@@ -231,6 +253,7 @@ Future<String> signalOffer(
   PairingInvitation invitation,
   String offer, {
   StreamProfile? profile,
+  StreamDisplayMode? displayMode,
 }) async {
   if (profile != null) _validateProfile(profile);
   final client = HttpClient();
@@ -242,6 +265,7 @@ Future<String> signalOffer(
       invitation,
       offer,
       profile,
+      displayMode,
     ).timeout(const Duration(seconds: 20));
   } finally {
     client.close(force: true);
@@ -260,6 +284,8 @@ final class SignalException implements Exception {
     HttpStatus.forbidden => 'Приглашение не подходит для этого устройства',
     HttpStatus.conflict =>
       'Приглашение уже использовано. Запустите трансляцию заново',
+    HttpStatus.notImplemented =>
+      'Хост не поддерживает выбранный режим дисплея.',
     _ => 'Не удалось согласовать подключение ($status)',
   };
 }
@@ -283,11 +309,33 @@ void _validateProfile(StreamProfile profile) {
   }
 }
 
+List<int>? _profileDimensions(StreamProfile? profile) =>
+    profile == null ? null : [profile.width, profile.height, profile.fps];
+
+StreamDisplayMode? _readDisplayMode(Map<String, Object?> fields) =>
+    switch (fields['displayMode']) {
+      null when !fields.containsKey('displayMode') => null,
+      'primary' => StreamDisplayMode.primary,
+      'extended' => StreamDisplayMode.extended,
+      _ => throw const FormatException('Некорректный режим дисплея'),
+    };
+
+// Разные роли исключают повторное использование подписи после удаления режима.
+String _offerRole(StreamDisplayMode? mode) =>
+    mode == null ? 'offer' : 'offer-display';
+
+String _offerDescription(
+  String offer,
+  StreamDisplayMode? mode,
+  Object? dimensions,
+) => mode == null ? offer : jsonEncode([offer, mode.name, dimensions]);
+
 Future<String> _exchange(
   HttpClient client,
   PairingInvitation invitation,
   String offer,
   StreamProfile? profile,
+  StreamDisplayMode? displayMode,
 ) async {
   final random = Random.secure();
   final nonce = base64Url
@@ -296,14 +344,16 @@ Future<String> _exchange(
   final request = await client.postUrl(invitation.endpoint);
   request.followRedirects = false;
   request.headers.contentType = ContentType.json;
-  final dimensions = profile == null
-      ? null
-      : [profile.width, profile.height, profile.fps];
+  final dimensions = _profileDimensions(profile);
   request.write(
     jsonEncode({
       'nonce': nonce,
       'description': offer,
-      'proof': invitation.sign(role: 'offer', nonce: nonce, description: offer),
+      'proof': invitation.sign(
+        role: _offerRole(displayMode),
+        nonce: nonce,
+        description: _offerDescription(offer, displayMode, dimensions),
+      ),
       if (dimensions != null) ...{
         'profile': dimensions,
         'profileProof': invitation.sign(
@@ -312,6 +362,7 @@ Future<String> _exchange(
           description: jsonEncode([offer, dimensions]),
         ),
       },
+      if (displayMode != null) 'displayMode': displayMode.name,
     }),
   );
   final response = await request.close();

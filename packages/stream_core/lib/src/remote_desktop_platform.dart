@@ -1,13 +1,45 @@
+import 'dart:math' as math;
+
 import 'pairing_invitation.dart';
 
 /// Целевые размеры и частота кадров при захвате экрана
 typedef StreamProfile = ({int width, int height, int fps});
+
+/// Какой рабочий стол запрашивает зритель
+enum StreamDisplayMode { primary, extended }
 
 const StreamProfile automaticStreamProfile = (
   width: 3840,
   height: 2160,
   fps: 60,
 );
+
+/// Подбирает размер рабочего стола под экран зрителя в пределах 4K.
+StreamProfile viewerStreamProfile({
+  required double width,
+  required double height,
+  int fps = 60,
+}) {
+  if (width.isFinite && height.isFinite && width >= 320 && height >= 240) {
+    final scale = math.min(
+      1.0,
+      math.min(
+        automaticStreamProfile.width / width,
+        automaticStreamProfile.height / height,
+      ),
+    );
+    final pixelsWide = (width * scale).floor() & ~1;
+    final pixelsHigh = (height * scale).floor() & ~1;
+    if (pixelsWide >= 320 && pixelsHigh >= 240) {
+      return (width: pixelsWide, height: pixelsHigh, fps: fps);
+    }
+  }
+  return (
+    width: automaticStreamProfile.width,
+    height: automaticStreamProfile.height,
+    fps: fps,
+  );
+}
 
 /// Устройство, объявившее адрес в локальной сети
 typedef DiscoveredPeer = ({String name, String address});

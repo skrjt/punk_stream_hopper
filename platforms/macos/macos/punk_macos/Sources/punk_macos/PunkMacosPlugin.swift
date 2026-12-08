@@ -9,13 +9,13 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
     let id: CGDirectDisplayID
     let width: Int
     let height: Int
+    let primary: Bool
   }
 
   private weak var view: NSView?
   private let input = DesktopInput()
   private var virtualHost: VirtualHost?
   private var targetEvents: FlutterEventSink?
-  private let hostDisplayPreference = "hostDisplayPreference"
   private let trustQueue = DispatchQueue(label: "dev.punk.punkStreamHopper.trust")
 
   private override init() {
@@ -58,7 +58,8 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
   }
 
   @objc private func screenParametersChanged(_ notification: Notification) {
-    if input.hasTarget && !input.targetIsCurrent {
+    let primaryLost = virtualHost.map { $0.primary && !isPrimaryWorkspace($0.id) } ?? false
+    if input.hasTarget && (!input.targetIsCurrent || primaryLost) {
       input.clearTarget()
       targetEvents?("targetLost")
     }
@@ -77,17 +78,6 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let values = call.arguments as? [String: Any] ?? [:]
     switch call.method {
-    case "preferredHostDisplay":
-      result(UserDefaults.standard.string(forKey: hostDisplayPreference))
-    case "rememberHostDisplay":
-      guard let selection = values["selection"] as? String,
-        ["primary", "virtual"].contains(selection)
-      else {
-        result(hostError("display", "Неизвестный режим дисплея."))
-        return
-      }
-      UserDefaults.standard.set(selection, forKey: hostDisplayPreference)
-      result(nil)
     case "protectTrustState", "unprotectTrustState":
       transformTrustState(
         values: values, protecting: call.method == "protectTrustState", result: result
@@ -102,43 +92,32 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         result(hostError("system", "Для захвата экрана требуется macOS 13 или новее."))
         return
       }
+      if preparing {
+        result(nil)
+        return
+      }
+      guard let width = values["width"] as? Int, let height = values["height"] as? Int,
+        let primary = values["primary"] as? Bool,
+        (2...3840).contains(width), (2...2160).contains(height)
+      else {
+        result(hostError("display", "Некорректные параметры дисплея."))
+        return
+      }
       Task { @MainActor in
-        if preparing {
-          if values["virtual"] as? Bool == true {
-            // The viewer's authenticated offer supplies the requested resolution.
-            result(nil)
-          } else if await captureTarget(virtual: nil) != nil {
-            result(nil)
-          } else {
-            result(hostError("display", displayError(virtual: false)))
-          }
+        guard let capture = await configureDisplay(width: width, height: height, primary: primary)
+        else {
+          result(hostError(
+            "virtual_display", primary
+              ? "macOS не удалось сделать виртуальный дисплей основным."
+              : "macOS не предоставила отдельный виртуальный дисплей."))
           return
         }
-
-        let virtual = !values.isEmpty
-        let configured: VirtualHost?
-        if virtual {
-          guard let width = values["width"] as? Int, let height = values["height"] as? Int,
-            (2...3840).contains(width), (2...2160).contains(height),
-            let display = await configureDisplay(width: width, height: height)
-          else {
-            result(hostError("virtual_display", displayError(virtual: true)))
-            return
-          }
-          configured = display
-        } else {
-          configured = nil
-        }
-        if let capture = await captureTarget(virtual: configured) {
-          input.pin(capture.target)
-          result([
-            "sourceId": String(capture.target.id),
-            "width": capture.width,
-            "height": capture.height,
-          ])
-        } else {
-          result(hostError("display", displayError(virtual: virtual)))
-        }
+        input.pin(capture.target)
+        result([
+          "sourceId": String(capture.target.id),
+          "width": capture.width,
+          "height": capture.height,
+        ])
       }
     case "releaseHostingDisplay":
       Task { @MainActor in
@@ -209,25 +188,29 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
 
   @available(macOS 13.0, *)
   @MainActor
-  private func configureDisplay(width: Int, height: Int) async -> VirtualHost? {
-    let modes = [(1920, 1080), (2560, 1440), (3840, 2160)]
-    guard let index = modes.firstIndex(where: { $0.0 >= width && $0.1 >= height })
-    else { return nil }
+  private func configureDisplay(width: Int, height: Int, primary: Bool) async -> (
+    target: DisplayTarget, width: Int, height: Int
+  )? {
     let previous = virtualHost
     stopHostingDisplay()
     await previous?.process.close()
 
-    for (pixelWidth, pixelHeight) in modes[...index].reversed() {
+    for scale in [1.0, 0.75, 0.5] {
+      let pixelWidth = Int(Double(width) * scale) & ~1
+      let pixelHeight = Int(Double(height) * scale) & ~1
+      guard pixelWidth >= 320 && pixelHeight >= 240 else { break }
       do {
-        let process = try VirtualDisplayProcess(width: pixelWidth, height: pixelHeight)
+        let process = try VirtualDisplayProcess(
+          width: pixelWidth, height: pixelHeight, primary: primary)
         if let id = try await process.displayID() {
           let configured = VirtualHost(
-            process: process, id: id, width: pixelWidth, height: pixelHeight)
+            process: process, id: id, width: pixelWidth, height: pixelHeight, primary: primary)
           for _ in 0..<12 {
-            if await captureTarget(virtual: configured) != nil {
+            if let capture = await captureTarget(virtual: configured) {
               virtualHost = configured
-              NSLog("Punk virtual display ready: id=%u %dx%d", id, pixelWidth, pixelHeight)
-              return configured
+              NSLog("Punk virtual display ready: id=%u %dx%d primary=%d",
+                id, pixelWidth, pixelHeight, primary ? 1 : 0)
+              return capture
             }
             try await Task.sleep(nanoseconds: 100_000_000)
           }
@@ -242,34 +225,26 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
 
   @available(macOS 13.0, *)
   @MainActor
-  private func captureTarget(virtual: VirtualHost?) async -> (
+  private func captureTarget(virtual: VirtualHost) async -> (
     target: DisplayTarget, width: Int, height: Int
   )? {
     do {
       let content = try await SCShareableContent.current
-      let id = virtual?.id ?? CGMainDisplayID()
+      let id = virtual.id
       guard let screen = content.displays.first(where: { $0.displayID == id }),
-        let target = DisplayTarget(id: id)
+        let target = DisplayTarget(id: id), !virtual.primary || isPrimaryWorkspace(id)
       else { return nil }
       let width = Int((Double(screen.width) * target.pixelScale).rounded())
       let height = Int((Double(screen.height) * target.pixelScale).rounded())
-      if let virtual {
-        // flutter_webrtc 1.7.0 рассчитывает разрешение ScreenCaptureKit через CGDisplayMode.
-        guard let mode = CGDisplayCopyDisplayMode(id), mode.width > 0,
-          width == virtual.width, height == virtual.height
-        else { return nil }
-      }
+      // flutter_webrtc 1.7.0 рассчитывает разрешение ScreenCaptureKit через CGDisplayMode.
+      guard let mode = CGDisplayCopyDisplayMode(id), mode.width > 0,
+        width == virtual.width, height == virtual.height
+      else { return nil }
       return (target, width, height)
     } catch {
       NSLog("Punk display enumeration: %@", error.localizedDescription)
       return nil
     }
-  }
-
-  private func displayError(virtual: Bool) -> String {
-    virtual
-      ? "macOS не предоставила виртуальный дисплей в выбранном разрешении."
-      : "Основной дисплей недоступен для захвата."
   }
 
   private func permissions(prompt: Bool) -> FlutterError? {

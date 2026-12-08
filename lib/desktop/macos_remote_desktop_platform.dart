@@ -3,66 +3,55 @@ import 'package:stream_core/stream_core.dart';
 import 'package:stream_lan/stream_lan.dart';
 
 import '../media/desktop_media.dart';
-import 'host_display.dart';
 import 'lan_desktop_platform.dart';
 
 /// Реализация захвата и ввода на macOS.
 final class MacOsRemoteDesktopPlatform
-    extends LanDesktopPlatform<MediaDesktopClientSession>
-    implements DisplaySelectingHost {
+    extends LanDesktopPlatform<MediaDesktopClientSession> {
   MacOsRemoteDesktopPlatform({
     required this._controls,
     required super.discovery,
     super.trust,
+    super.viewerDisplay,
   });
 
   final MacOsDesktopControls _controls;
 
   @override
-  Future<HostSession> startHosting(StreamProfile profile) =>
-      _start(profile, HostDisplay.primary);
-
-  @override
-  Future<HostSession> startHostingOn(HostDisplay display) =>
-      _start(automaticStreamProfile, display);
+  Future<HostSession> startHosting(StreamProfile profile) => _start(profile);
 
   @override
   Future<HostSession> startDiscoverableHosting({
-    required HostDisplay display,
     required Future<bool> Function(LanPairingRequest) approve,
     required void Function() onInvitationChanged,
   }) => _start(
     automaticStreamProfile,
-    display,
     approve: approve,
     onInvitationChanged: onInvitationChanged,
   );
 
   Future<HostSession> _start(
-    StreamProfile profile,
-    HostDisplay display, {
+    StreamProfile profile, {
     Future<bool> Function(LanPairingRequest)? approve,
     void Function()? onInvitationChanged,
-  }) {
-    final virtual = display == HostDisplay.virtual;
-    return openHost(
-      profile,
-      prepare: () => _controls.prepareHosting(virtual: virtual),
-      releaseDisplay: virtual ? _controls.releaseHostingDisplay : null,
-      targetLost: virtual ? _controls.targetLost : null,
-      pinTarget: virtual
-          ? (requested) => _controls.pinInputTarget(
-              pixels: (width: requested.width, height: requested.height),
-            )
-          : null,
-      approve: approve,
-      onInvitationChanged: onInvitationChanged,
-    );
-  }
+  }) => openHost(
+    profile,
+    prepare: _controls.prepareHosting,
+    releaseDisplay: _controls.releaseHostingDisplay,
+    targetLost: _controls.targetLost,
+    approve: approve,
+    onInvitationChanged: onInvitationChanged,
+  );
 
   @override
-  Future<ScreenCaptureSource> pinInputTarget(StreamProfile profile) =>
-      _controls.pinInputTarget();
+  Future<ScreenCaptureSource> pinInputTarget(
+    StreamProfile profile,
+    StreamDisplayMode displayMode,
+  ) => _controls.pinInputTarget(
+    width: profile.width,
+    height: profile.height,
+    primary: displayMode == StreamDisplayMode.primary,
+  );
 
   @override
   Future<void> applyInput(RemoteInput input) => switch (input) {

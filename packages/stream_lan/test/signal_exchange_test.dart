@@ -221,8 +221,36 @@ void main() {
       );
     });
 
+    for (final mode in [...StreamDisplayMode.values, null]) {
+      test(
+        'Передаёт режим дисплея ${mode?.name ?? 'старого клиента'}',
+        () async {
+          const expected = (width: 2560, height: 1440, fps: 60);
+          final host = await _open(
+            (_, _) async => fail('Вызван обработчик без режима дисплея'),
+            onDisplayOffer: (offer, profile, displayMode) async {
+              expect(offer, 'offer');
+              expect(profile, expected);
+              expect(displayMode, mode);
+              return 'answer';
+            },
+          );
+
+          expect(
+            await signalOffer(
+              host.invitation,
+              'offer',
+              profile: expected,
+              displayMode: mode,
+            ),
+            'answer',
+          );
+        },
+      );
+    }
+
     test(
-      'Старая версия хоста проверяет подпись SDP с новым клиентом',
+      'Старый хост принимает прежнее предложение и отклоняет выбор дисплея',
       () async {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
@@ -256,6 +284,21 @@ void main() {
           await request.response.close();
         });
 
+        await expectLater(
+          signalOffer(
+            invitation,
+            'offer',
+            profile: (width: 3840, height: 2160, fps: 60),
+            displayMode: StreamDisplayMode.extended,
+          ),
+          throwsA(
+            isA<SignalException>().having(
+              (error) => error.status,
+              'HTTP status',
+              HttpStatus.forbidden,
+            ),
+          ),
+        );
         expect(
           await signalOffer(
             invitation,
@@ -290,6 +333,144 @@ void main() {
 
       expect(offers, 0);
       expect(await signalOffer(invitation, 'offer'), 'answer 1');
+    });
+
+    test('Проверяет режим до захвата и расходования кода', () async {
+      var offers = 0;
+      final host = await _open(
+        (_, _) async => fail('Вызван обработчик без режима дисплея'),
+        onDisplayOffer: (_, profile, mode) async {
+          expect(profile, isNull);
+          expect(mode, StreamDisplayMode.extended);
+          return 'answer ${++offers}';
+        },
+      );
+      final invitation = host.invitation;
+      const profile = [1920, 1080, 30];
+      const otherNonce = 'zyxwvutsrqponmlkjihgfe';
+      final signedDescription = jsonEncode(['offer', 'extended', profile]);
+      final proof = invitation.sign(
+        role: 'offer-display',
+        nonce: _testNonce,
+        description: signedDescription,
+      );
+      final signedProfile = {
+        'profile': profile,
+        'profileProof': _profileProof(invitation, 'offer', profile),
+      };
+      final signedMode = {'displayMode': 'extended', 'proof': proof};
+
+      for (final request in [
+        _offer(invitation, 'offer', {'displayMode': 'extended'}),
+        _offer(invitation, 'offer', {
+          ...signedProfile,
+          'displayMode': 'primary',
+          'proof': proof,
+        }),
+        _offer(invitation, 'offer', signedMode),
+        _offer(invitation, 'different SDP', {
+          'profile': profile,
+          'profileProof': _profileProof(invitation, 'different SDP', profile),
+          ...signedMode,
+        }),
+        _offer(invitation, 'offer', {
+          'profile': profile,
+          'profileProof': _profileProof(
+            invitation,
+            'offer',
+            profile,
+            nonce: otherNonce,
+          ),
+          ...signedMode,
+        }, nonce: otherNonce),
+        _offer(invitation, 'offer', {...signedProfile, 'proof': proof}),
+        _offer(invitation, 'offer', {'proof': proof}),
+        _offer(invitation, signedDescription, {'proof': proof}),
+      ]) {
+        expect(await _request(invitation, request), HttpStatus.forbidden);
+      }
+      for (final fields in [
+        {'displayMode': 'unsupported', 'proof': proof},
+        {'displayMode': 1, 'proof': proof},
+      ]) {
+        expect(
+          await _request(invitation, _offer(invitation, 'offer', fields)),
+          HttpStatus.badRequest,
+        );
+      }
+
+      expect(offers, 0);
+      expect(
+        await signalOffer(
+          invitation,
+          'offer',
+          displayMode: StreamDisplayMode.extended,
+        ),
+        'answer 1',
+      );
+    });
+
+    test('Хост без поддержки режима отклоняет выбор до захвата', () async {
+      var offers = 0;
+      final host = await _open((_, _) async => 'answer ${++offers}');
+      final invitation = host.invitation;
+      await expectLater(
+        signalOffer(
+          invitation,
+          'offer',
+          displayMode: StreamDisplayMode.extended,
+        ),
+        throwsA(
+          isA<SignalException>().having(
+            (error) => error.status,
+            'HTTP status',
+            HttpStatus.notImplemented,
+          ),
+        ),
+      );
+      expect(offers, 0);
+      expect(await signalOffer(invitation, 'offer'), 'answer 1');
+    });
+
+    test('Сообщает об отказе хоста и сохраняет приглашение', () async {
+      final host = await _open(
+        (_, _) async => fail('Вызван обработчик без режима дисплея'),
+        onDisplayOffer: (_, _, mode) async {
+          if (mode == StreamDisplayMode.extended) {
+            throw const SignalException(HttpStatus.notImplemented);
+          }
+          return 'answer';
+        },
+      );
+      final invitation = host.invitation;
+      await expectLater(
+        signalOffer(
+          invitation,
+          'offer',
+          displayMode: StreamDisplayMode.extended,
+        ),
+        throwsA(
+          isA<SignalException>()
+              .having(
+                (error) => error.status,
+                'HTTP status',
+                HttpStatus.notImplemented,
+              )
+              .having(
+                (error) => error.toString(),
+                'message',
+                'Хост не поддерживает выбранный режим дисплея.',
+              ),
+        ),
+      );
+      expect(
+        await signalOffer(
+          invitation,
+          'offer',
+          displayMode: StreamDisplayMode.primary,
+        ),
+        'answer',
+      );
     });
 
     test('Проверяет диапазоны профиля до подключения и захвата', () async {
@@ -341,23 +522,25 @@ const _testNonce = 'abcdefghijklmnopqrstuv';
 String _profileProof(
   PairingInvitation invitation,
   String offer,
-  List<int> dimensions,
-) => invitation.sign(
+  List<int> dimensions, {
+  String nonce = _testNonce,
+}) => invitation.sign(
   role: 'profile',
-  nonce: _testNonce,
+  nonce: nonce,
   description: jsonEncode([offer, dimensions]),
 );
 
 Map<String, Object> _offer(
   PairingInvitation invitation,
   String description,
-  Map<String, Object> extra,
-) => {
-  'nonce': _testNonce,
+  Map<String, Object> extra, {
+  String nonce = _testNonce,
+}) => {
+  'nonce': nonce,
   'description': description,
   'proof': invitation.sign(
     role: 'offer',
-    nonce: _testNonce,
+    nonce: nonce,
     description: description,
   ),
   ...extra,
@@ -380,12 +563,15 @@ Future<int> _request(
 }
 
 Future<SignalHost> _open(
-  Future<String> Function(String, StreamProfile?) callback,
-) async {
+  Future<String> Function(String, StreamProfile?) callback, {
+  Future<String> Function(String, StreamProfile?, StreamDisplayMode?)?
+  onDisplayOffer,
+}) async {
   final host = await SignalHost.open(
     bindAddress: InternetAddress.loopbackIPv4,
     advertisedAddress: '127.0.0.1',
     onOffer: callback,
+    onDisplayOffer: onDisplayOffer,
   );
   addTearDown(host.close);
   return host;

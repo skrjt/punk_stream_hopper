@@ -60,10 +60,9 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
                                 pixelHeight:(uint32_t)pixelHeight
                                       hiDPI:(BOOL)hiDPI
                                       error:(NSError **)error {
-  if (!((pixelWidth == 1920 && pixelHeight == 1080) ||
-        (pixelWidth == 2560 && pixelHeight == 1440) ||
-        (pixelWidth == 3840 && pixelHeight == 2160))) {
-    return fail(error, 1, @"Виртуальный дисплей поддерживает 1080p, 1440p и 4K.");
+  if (pixelWidth < 320 || pixelWidth > 3840 || pixelHeight < 240 ||
+      pixelHeight > 2160 || pixelWidth % 2 != 0 || pixelHeight % 2 != 0) {
+    return fail(error, 1, @"Неподдерживаемое разрешение виртуального дисплея.");
   }
 
   Class descriptorType = NSClassFromString(@"CGVirtualDisplayDescriptor");
@@ -115,11 +114,12 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
     return fail(error, 3, @"macOS не создала настройки виртуального дисплея.");
   }
   NSMutableArray<CGVirtualDisplayMode *> *modes = [NSMutableArray arrayWithObject:mode];
-  const uint32_t lowerModes[][2] = {{2560, 1440}, {1920, 1080}, {1600, 900}, {1280, 720}};
-  for (size_t i = 0; i < sizeof(lowerModes) / sizeof(*lowerModes); ++i) {
-    if (lowerModes[i][0] >= pixelWidth) continue;
+  for (uint32_t scale = 3; scale > 1; --scale) {
+    const uint32_t width = (pixelWidth * scale / 4) & ~1u;
+    const uint32_t height = (pixelHeight * scale / 4) & ~1u;
+    if (width < 320 || height < 240) continue;
     CGVirtualDisplayMode *lowerMode = [[modeType alloc]
-        initWithWidth:lowerModes[i][0] height:lowerModes[i][1] refreshRate:60.0];
+        initWithWidth:width height:height refreshRate:60.0];
     if (lowerMode) [modes addObject:lowerMode];
   }
   settings.modes = modes;

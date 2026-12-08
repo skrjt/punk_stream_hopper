@@ -10,7 +10,6 @@ import 'package:synchronized/synchronized.dart';
 
 import '../workspace/desktop_controller.dart';
 import 'desktop_client_session.dart';
-import 'host_display.dart';
 import 'lan_desktop_platform.dart';
 import 'stream_diagnostics.dart';
 
@@ -19,8 +18,6 @@ final class DesktopSessionController extends DesktopController {
   DesktopSessionController({
     required this._platform,
     required this._fullscreen,
-    this._preferredDisplay,
-    this._rememberDisplay,
   }) {
     _discovery = _platform.devices.listen(
       _updateDevices,
@@ -30,7 +27,6 @@ final class DesktopSessionController extends DesktopController {
 
   final RemoteDesktopPlatform<DesktopClientSession> _platform;
   final Future<void> Function(bool) _fullscreen;
-  final Future<void> Function(HostDisplay)? _rememberDisplay;
   final _clientOperations = Lock();
   final _hostOperations = Lock();
   late final StreamSubscription<List<DiscoveredPeer>> _discovery;
@@ -43,7 +39,6 @@ final class DesktopSessionController extends DesktopController {
   bool _isFullscreen = false;
   bool _showStreamDiagnostics = true;
   bool _closed = false;
-  HostDisplay? _preferredDisplay;
   StreamProfile? _requestedStreamProfile;
   String? _status;
 
@@ -52,9 +47,6 @@ final class DesktopSessionController extends DesktopController {
 
   @override
   String? get hostInvitation => _host?.invitation.code;
-
-  @override
-  bool get supportsVirtualDisplays => _platform.host is DisplaySelectingHost;
 
   @override
   LanPairingRequest? get pairingRequest => _pairingRequest;
@@ -66,10 +58,6 @@ final class DesktopSessionController extends DesktopController {
       decision.complete(approved);
     }
   }
-
-  @override
-  HostDisplay get preferredHostDisplay =>
-      _preferredDisplay ?? super.preferredHostDisplay;
 
   @override
   List<DiscoveredPeer> get devices => _devices;
@@ -137,33 +125,28 @@ final class DesktopSessionController extends DesktopController {
   }
 
   @override
-  Future<void> startHosting({HostDisplay display = HostDisplay.primary}) =>
-      _hostOperations.synchronized(() async {
-        if (_closed || _host != null) return;
-        final host = _platform.host;
-        if (host == null) {
-          _status =
-              'На этой платформе доступен просмотр удалённого рабочего стола';
-          _notify();
-          return;
-        }
-        try {
-          _host = await switch (host) {
-            LanDesktopPlatform() => host.startDiscoverableHosting(
-              display: display,
-              approve: _approvePairing,
-              onInvitationChanged: _notify,
-            ),
-            DisplaySelectingHost() => host.startHostingOn(display),
-            _ => host.startHosting(automaticStreamProfile),
-          };
-          _status = null;
-          await _saveDisplayPreference(display);
-        } catch (error, stackTrace) {
-          _recordFailure('Не удалось запустить трансляцию', error, stackTrace);
-        }
-        _notify();
-      });
+  Future<void> startHosting() => _hostOperations.synchronized(() async {
+    if (_closed || _host != null) return;
+    final host = _platform.host;
+    if (host == null) {
+      _status = 'На этой платформе доступен просмотр удалённого рабочего стола';
+      _notify();
+      return;
+    }
+    try {
+      _host = await switch (host) {
+        LanDesktopPlatform() => host.startDiscoverableHosting(
+          approve: _approvePairing,
+          onInvitationChanged: _notify,
+        ),
+        _ => host.startHosting(automaticStreamProfile),
+      };
+      _status = null;
+    } catch (error, stackTrace) {
+      _recordFailure('Не удалось запустить трансляцию', error, stackTrace);
+    }
+    _notify();
+  });
 
   @override
   Future<void> stopHosting() => _hostOperations.synchronized(() async {
@@ -179,30 +162,28 @@ final class DesktopSessionController extends DesktopController {
     _notify();
   });
 
-  Future<void> _saveDisplayPreference(HostDisplay display) async {
-    if (!supportsVirtualDisplays) return;
-    _preferredDisplay = display;
-    try {
-      await _rememberDisplay?.call(display);
-    } catch (error) {
-      stderr.writeln(
-        'Не удалось запомнить выбранный дисплей (${error.runtimeType})',
-      );
-    }
-  }
-
   @override
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
     Future<bool> Function(String code)? confirm,
   }) => _connect(profile, (onClosed) {
     final parsed = PairingInvitation.parse(invitation);
     final platform = _platform;
-    if (confirm != null && platform is LanDesktopPlatform) {
+    if (platform is LanDesktopPlatform) {
+      if (confirm == null) {
+        return platform.connect(
+          parsed,
+          profile: profile,
+          displayMode: displayMode,
+          onClosed: onClosed,
+        );
+      }
       return platform.connectInvited(
         parsed,
         profile: profile,
+        displayMode: displayMode,
         confirm: confirm,
         onClosed: onClosed,
       );
@@ -220,6 +201,7 @@ final class DesktopSessionController extends DesktopController {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
     required Future<bool> Function(String code) confirm,
   }) => _connect(profile, (onClosed) {
     final platform = _platform;
@@ -229,6 +211,7 @@ final class DesktopSessionController extends DesktopController {
     return platform.connectDiscovered(
       address,
       profile: profile,
+      displayMode: displayMode,
       confirm: confirm,
       onClosed: onClosed,
     );

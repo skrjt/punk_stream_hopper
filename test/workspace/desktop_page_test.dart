@@ -4,7 +4,6 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:punk_stream_hopper/desktop/host_display.dart';
 import 'package:punk_stream_hopper/workspace/desktop_controller.dart';
 import 'package:punk_stream_hopper/workspace/desktop_page.dart';
 import 'package:punk_stream_hopper/workspace/punk_stream_app.dart';
@@ -28,11 +27,6 @@ class _DesktopFake extends DesktopController {
   @override
   String? statusMessage;
   @override
-  bool supportsVirtualDisplays = false;
-  @override
-  HostDisplay get preferredHostDisplay =>
-      savedHostDisplay ?? super.preferredHostDisplay;
-  @override
   double? remoteAspectRatio = 2;
   @override
   ({String name, String code})? pairingRequest;
@@ -41,6 +35,7 @@ class _DesktopFake extends DesktopController {
   final discoveredConnections = <String>[];
   final trustedAddresses = <String>{};
   final connectionProfiles = <StreamProfile?>[];
+  final connectionDisplayModes = <StreamDisplayMode?>[];
   final pairingDecisions = <bool>[];
   final viewerDecisions = <bool>[];
   final keys = <(int, bool)>[];
@@ -48,8 +43,6 @@ class _DesktopFake extends DesktopController {
   final buttons = <(int, bool, double, double)>[];
   final wheel = <(double, double)>[];
   final fullscreen = <bool>[];
-  HostDisplay? requestedDisplay;
-  HostDisplay? savedHostDisplay;
   int releases = 0;
   Completer<void>? connectionGate;
   String? connectionError;
@@ -57,8 +50,7 @@ class _DesktopFake extends DesktopController {
   bool invitationNeedsConfirmation = false;
 
   @override
-  Future<void> startHosting({HostDisplay display = HostDisplay.primary}) async {
-    requestedDisplay = display;
+  Future<void> startHosting() async {
     statusMessage = hostingError;
     hostInvitation = hostingError == null ? 'punk://local-invitation' : null;
     notifyListeners();
@@ -74,10 +66,12 @@ class _DesktopFake extends DesktopController {
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
     Future<bool> Function(String code)? confirm,
   }) async {
     connections.add(invitation);
     connectionProfiles.add(profile);
+    connectionDisplayModes.add(displayMode);
     if (invitationNeedsConfirmation &&
         (confirm == null || !await _confirmConnection(confirm))) {
       return;
@@ -93,10 +87,12 @@ class _DesktopFake extends DesktopController {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
     required Future<bool> Function(String code) confirm,
   }) async {
     discoveredConnections.add(address);
     connectionProfiles.add(profile);
+    connectionDisplayModes.add(displayMode);
     if (!isTrustedDiscovered(address) && !await _confirmConnection(confirm)) {
       return;
     }
@@ -200,6 +196,22 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    Future<void> selectSetting(
+      WidgetTester tester,
+      String label,
+      String option,
+    ) async {
+      final field = find.byWidgetPredicate(
+        (widget) =>
+            widget is InputDecorator && widget.decoration.labelText == label,
+      );
+      await tester.ensureVisible(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(option).last);
+      await tester.pumpAndSettle();
+    }
+
     testWidgets(
       'Добавление ПК открывает диалог, который можно отменить и открыть повторно',
       (tester) async {
@@ -246,7 +258,6 @@ void main() {
     testWidgets('Остановка приёма в просмотре сохраняет исходящий сеанс', (
       tester,
     ) async {
-      controller.supportsVirtualDisplays = true;
       controller.isConnected = true;
       controller.hostInvitation = 'punk://local-invitation';
       await showWorkspace(tester);
@@ -292,6 +303,7 @@ void main() {
       controller.connectionGate = Completer<void>();
       await showWorkspace(tester);
       await openPairing(tester);
+      await selectSetting(tester, 'Дисплей хоста', 'Основной дисплей');
       await tester.enterText(invitation, 'punk://remote-invitation');
       await tester.pump();
 
@@ -299,6 +311,7 @@ void main() {
       await tester.pump();
 
       expect(controller.connections, ['punk://remote-invitation']);
+      expect(controller.connectionDisplayModes, [StreamDisplayMode.primary]);
       expect(find.text('492108', findRichText: true), findsOneWidget);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsNothing);
@@ -395,8 +408,42 @@ void main() {
 
       expect(controller.discoveredConnections, [address]);
       expect(controller.connectionProfiles, [null]);
+      expect(controller.connectionDisplayModes, [null]);
       expect(controller.viewerDecisions, isEmpty);
       expect(find.text('Сопряжение с ПК'), findsNothing);
+      expect(surface, findsOneWidget);
+    });
+
+    testWidgets('Параметры доверенного ПК задают дисплей без нового кода', (
+      tester,
+    ) async {
+      const address = '192.168.1.4:44112';
+      controller.devices = [(name: 'Другой ПК', address: address)];
+      controller.trustedAddresses.add(address);
+      await showWorkspace(tester);
+
+      await tester.tap(find.byTooltip('Параметры подключения к Другой ПК'));
+      await tester.pumpAndSettle();
+      expect(controller.discoveredConnections, isEmpty);
+      expect(find.text('Подключение к ПК'), findsOneWidget);
+      expect(
+        find.text(
+          'Windows-хост передаёт основной экран. Отдельный виртуальный '
+          'дисплей доступен на macOS.',
+        ),
+        findsOneWidget,
+      );
+      await selectSetting(
+        tester,
+        'Дисплей хоста',
+        'Отдельный виртуальный дисплей',
+      );
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
+
+      expect(controller.discoveredConnections, [address]);
+      expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
+      expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsOneWidget);
     });
 
@@ -420,20 +467,8 @@ void main() {
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
 
-      Future<void> select(String label, String option) async {
-        final field = find.byWidgetPredicate(
-          (widget) =>
-              widget is InputDecorator && widget.decoration.labelText == label,
-        );
-        await tester.ensureVisible(field);
-        await tester.tap(field);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(option).last);
-        await tester.pumpAndSettle();
-      }
-
-      await select('Разрешение', '1440p');
-      await select('Частота кадров', '30 FPS');
+      await selectSetting(tester, 'Разрешение', '1440p');
+      await selectSetting(tester, 'Частота кадров', '30 FPS');
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
@@ -521,85 +556,28 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Включает приём на основном дисплее без выбора качества', (
+    testWidgets('Включает и выключает приём одним переключателем', (
       tester,
     ) async {
       await showWorkspace(tester);
+      final toggle = find.byType(SwitchListTile);
 
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(find.text('Дисплей хоста'), findsNothing);
       expect(find.text('Источник захвата'), findsNothing);
       expect(find.text('Разрешение'), findsNothing);
       expect(find.text('Частота кадров'), findsNothing);
       await tester.tap(find.text('Включить приём'));
       await tester.pumpAndSettle();
 
-      expect(controller.requestedDisplay, HostDisplay.primary);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
       expect(find.text('Показать приглашение'), findsOneWidget);
       expect(find.text('punk://local-invitation'), findsNothing);
       await tester.tap(find.text('Остановить приём'));
       await tester.pumpAndSettle();
 
-      expect(find.text('punk://local-invitation'), findsNothing);
-    });
-
-    testWidgets('На Mac по умолчанию использует отдельный дисплей', (
-      tester,
-    ) async {
-      controller.supportsVirtualDisplays = true;
-      await showWorkspace(tester);
-      expect(find.text('Источник захвата'), findsOneWidget);
-      expect(find.text(HostDisplay.virtual.label), findsOneWidget);
-      expect(controller.requestedDisplay, isNull);
-
-      await tester.tap(find.text('Включить приём'));
-      await tester.pumpAndSettle();
-
-      expect(controller.requestedDisplay, HostDisplay.virtual);
-      expect(find.text('Показать приглашение'), findsOneWidget);
-    });
-
-    testWidgets('Остановка и повторный запуск сохраняют выбранный источник', (
-      tester,
-    ) async {
-      controller.supportsVirtualDisplays = true;
-      controller.savedHostDisplay = HostDisplay.primary;
-      await showWorkspace(tester);
-      await tester.tap(find.byType(DropdownButton<HostDisplay>));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(HostDisplay.virtual.label).last);
-      await tester.pumpAndSettle();
-
-      Future<void> start() async {
-        await tester.tap(find.text('Включить приём'));
-        await tester.pumpAndSettle();
-      }
-
-      final remove = find.text('Удалить виртуальный дисплей');
-      await start();
-      expect(controller.requestedDisplay, HostDisplay.virtual);
-      expect(remove, findsNothing);
-      await tester.tap(find.text('Остановить приём'));
-      await tester.pumpAndSettle();
-
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       expect(controller.hostInvitation, isNull);
-      expect(find.text(HostDisplay.virtual.label), findsOneWidget);
-      await start();
-      expect(controller.requestedDisplay, HostDisplay.virtual);
-    });
-
-    testWidgets('При открытии хаба использует сохранённый основной дисплей', (
-      tester,
-    ) async {
-      controller.supportsVirtualDisplays = true;
-      controller.savedHostDisplay = HostDisplay.primary;
-      await showWorkspace(tester);
-      expect(find.text('Основной дисплей'), findsOneWidget);
-      expect(find.text('Разрешение'), findsNothing);
-
-      await tester.tap(find.text('Включить приём'));
-      await tester.pumpAndSettle();
-
-      expect(controller.requestedDisplay, HostDisplay.primary);
-      expect(find.text('Показать приглашение'), findsOneWidget);
     });
 
     testWidgets('Показывает ошибку приёма, даже если хаб прокручен', (

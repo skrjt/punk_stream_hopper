@@ -6,7 +6,6 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punk_macos/punk_macos.dart';
 import 'package:punk_stream_hopper/desktop/desktop_session_controller.dart';
-import 'package:punk_stream_hopper/desktop/host_display.dart';
 import 'package:punk_stream_hopper/desktop/macos_remote_desktop_platform.dart';
 import 'package:punk_stream_hopper/media/desktop_media.dart';
 import 'package:stream_core/stream_core.dart';
@@ -233,9 +232,13 @@ void main() {
         calls.add(call.method);
         switch (call.method) {
           case 'prepareHosting':
-            expect(call.arguments, {'virtual': true});
+            expect(call.arguments, isNull);
           case 'pinInputTarget':
-            expect(call.arguments, {'width': 2560, 'height': 1440});
+            expect(call.arguments, {
+              'width': 2560,
+              'height': 1440,
+              'primary': false,
+            });
             return {'sourceId': '2', 'width': 2560, 'height': 1440};
           case 'releaseHostingDisplay':
             expect(webRtc.argumentsFor('streamDispose'), hasLength(1));
@@ -243,7 +246,7 @@ void main() {
         return null;
       });
 
-      final host = await macos.startHostingOn(HostDisplay.virtual);
+      final host = await macos.startHosting(profile);
       addTearDown(() async {
         await host.close();
         await macos.close();
@@ -259,6 +262,7 @@ void main() {
           invite,
           'offer',
           profile: (width: 2560, height: 1440, fps: 30),
+          displayMode: StreamDisplayMode.extended,
         ),
         _LoopbackHttpOverrides(),
       );
@@ -289,6 +293,7 @@ void main() {
           calls.add(call.method);
           switch (call.method) {
             case 'pinInputTarget':
+              expect((call.arguments as Map)['primary'], isTrue);
               return {'sourceId': '2', 'width': 2560, 'height': 1440};
             case 'button':
               held.add('button');
@@ -352,6 +357,7 @@ void main() {
           'button',
           'key',
           'clearInputTarget',
+          'releaseHostingDisplay',
         ]);
         expect(webRtc.argumentsFor('peerConnectionClose'), hasLength(1));
         expect(webRtc.argumentsFor('streamDispose'), hasLength(1));

@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../desktop/host_display.dart';
 import 'desktop_controller.dart';
 import 'hosting_panel.dart';
 import 'workspace_panel.dart';
@@ -11,8 +10,7 @@ class DesktopWorkspace extends StatelessWidget {
     required this.status,
     required this.onAddDevice,
     required this.onSelectDevice,
-    required this.display,
-    required this.onSelectDisplay,
+    required this.onConfigureDevice,
     required this.isBusy,
     required this.onToggleHosting,
     required this.onOpenInvitation,
@@ -23,8 +21,7 @@ class DesktopWorkspace extends StatelessWidget {
   final String? status;
   final VoidCallback onAddDevice;
   final ValueChanged<({String name, String address})> onSelectDevice;
-  final HostDisplay display;
-  final ValueChanged<HostDisplay> onSelectDisplay;
+  final ValueChanged<({String name, String address})> onConfigureDevice;
   final bool isBusy;
   final VoidCallback onToggleHosting;
   final VoidCallback onOpenInvitation;
@@ -172,9 +169,6 @@ class DesktopWorkspace extends StatelessWidget {
     );
     final hosting = HostingPanel(
       isHosting: controller.hostInvitation != null,
-      supportsVirtualDisplays: controller.supportsVirtualDisplays,
-      display: display,
-      onSelectDisplay: onSelectDisplay,
       isBusy: isBusy,
       onToggleHosting: onToggleHosting,
       onOpenInvitation: onOpenInvitation,
@@ -255,7 +249,13 @@ class DesktopWorkspace extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            trailing: const Icon(Icons.chevron_right_rounded),
+            trailing: controller.isTrustedDiscovered(device.address)
+                ? IconButton(
+                    tooltip: 'Параметры подключения к ${device.name}',
+                    onPressed: isBusy ? null : () => onConfigureDevice(device),
+                    icon: const Icon(Icons.settings_rounded),
+                  )
+                : const Icon(Icons.chevron_right_rounded),
             onTap: isBusy ? null : () => onSelectDevice(device),
           );
         },

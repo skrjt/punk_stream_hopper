@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, PlatformDispatcher, Size;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:punk_macos/punk_macos.dart';
@@ -8,7 +8,6 @@ import 'package:punk_windows/punk_windows.dart';
 import 'package:stream_lan/stream_lan.dart';
 
 import 'desktop/desktop_session_controller.dart';
-import 'desktop/host_display.dart';
 import 'desktop/install_trust_store.dart';
 import 'desktop/macos_remote_desktop_platform.dart';
 import 'desktop/windows_remote_desktop_platform.dart';
@@ -40,37 +39,24 @@ Future<void> main() async {
             controls: macos,
             discovery: discovery,
             trust: trust,
+            viewerDisplay: _viewerDisplay,
           ),
           fullscreen: macos.setFullscreen,
-          preferredDisplay: await _preferredMacDisplay(macos),
-          rememberDisplay: (display) => macos.rememberHostDisplay(display.name),
         )
       : DesktopSessionController(
           platform: WindowsRemoteDesktopPlatform(
             controls: windows,
             discovery: discovery,
             trust: trust,
+            viewerDisplay: _viewerDisplay,
           ),
           fullscreen: windows.setFullscreen,
         );
   runApp(_SessionLifecycle(controller: controller));
 }
 
-Future<HostDisplay?> _preferredMacDisplay(MacOsDesktopControls controls) async {
-  try {
-    final name = await controls.preferredHostDisplay();
-    return switch (name) {
-      'primary' => HostDisplay.primary,
-      'virtual' || 'virtual1440p' || 'virtual4K' => HostDisplay.virtual,
-      _ => null,
-    };
-  } catch (error) {
-    stderr.writeln(
-      'Не удалось прочитать выбранный дисплей (${error.runtimeType})',
-    );
-    return null;
-  }
-}
+Size? _viewerDisplay() =>
+    PlatformDispatcher.instance.implicitView?.display.size;
 
 Future<LanDiscovery?> _openDiscovery() async {
   try {

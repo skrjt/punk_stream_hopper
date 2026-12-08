@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../desktop/host_display.dart';
 import 'desktop_controller.dart';
 import 'desktop_workspace.dart';
 import 'host_invitation_dialog.dart';
@@ -20,7 +19,6 @@ class DesktopPage extends StatefulWidget {
 }
 
 class _DesktopPageState extends State<DesktopPage> {
-  HostDisplay? _display;
   String? _commandError;
   bool _isCommandInProgress = false;
   DialogRoute<bool>? _pairingPrompt;
@@ -29,10 +27,6 @@ class _DesktopPageState extends State<DesktopPage> {
   bool _pairingUpdateScheduled = false;
 
   DesktopController get _controller => widget.controller;
-
-  HostDisplay get _hostDisplay => _controller.supportsVirtualDisplays
-      ? _display ?? _controller.preferredHostDisplay
-      : HostDisplay.primary;
 
   @override
   void initState() {
@@ -82,9 +76,8 @@ class _DesktopPageState extends State<DesktopPage> {
                 status: status,
                 onAddDevice: () => unawaited(_openPairing()),
                 onSelectDevice: (device) => unawaited(_selectDevice(device)),
-                display: _hostDisplay,
-                onSelectDisplay: (display) =>
-                    setState(() => _display = display),
+                onConfigureDevice: (device) =>
+                    unawaited(_openPairing(device: device)),
                 isBusy: _isCommandInProgress,
                 onToggleHosting: _toggleHosting,
                 onOpenInvitation: _openHostInvitation,
@@ -231,7 +224,7 @@ class _DesktopPageState extends State<DesktopPage> {
     }
     unawaited(
       _run(() async {
-        await _controller.startHosting(display: _hostDisplay);
+        await _controller.startHosting();
         if (!mounted || _controller.hostInvitation != null) return;
         if (_controller.statusMessage case final message?) {
           await showDialog<void>(

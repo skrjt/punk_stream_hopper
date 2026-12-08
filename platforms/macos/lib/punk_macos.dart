@@ -7,12 +7,6 @@ class MacOsDesktopControls {
   static const _channel = MethodChannel('punk_stream_hopper/macos');
   static const _targetEvents = EventChannel('punk_stream_hopper/macos/target');
 
-  Future<String?> preferredHostDisplay() =>
-      _channel.invokeMethod<String>('preferredHostDisplay');
-
-  Future<void> rememberHostDisplay(String selection) => _channel
-      .invokeMethod<void>('rememberHostDisplay', {'selection': selection});
-
   /// Шифрует состояние доверия ключом из локальной Связки ключей.
   Future<Uint8List> protectTrustState(String scope, Uint8List data) =>
       _transformTrustState('protectTrustState', scope, data);
@@ -40,8 +34,8 @@ class MacOsDesktopControls {
   }
 
   /// Проверяет доступность хоста и запрашивает недостающие разрешения.
-  Future<void> prepareHosting({bool virtual = false}) =>
-      _channel.invokeMethod<void>('prepareHosting', {'virtual': virtual});
+  Future<void> prepareHosting() =>
+      _channel.invokeMethod<void>('prepareHosting');
 
   /// Освобождает дисплей после остановки захвата и ввода.
   Future<void> releaseHostingDisplay() =>
@@ -53,11 +47,13 @@ class MacOsDesktopControls {
 
   /// Привязывает управление к дисплею ScreenCaptureKit.
   Future<({String sourceId, int width, int height})> pinInputTarget({
-    ({int width, int height})? pixels,
+    required int width,
+    required int height,
+    required bool primary,
   }) async {
     final result = await _channel.invokeMapMethod<String, Object?>(
       'pinInputTarget',
-      pixels == null ? null : {'width': pixels.width, 'height': pixels.height},
+      {'width': width, 'height': height, 'primary': primary},
     );
     if (result case {
       'sourceId': final String id,

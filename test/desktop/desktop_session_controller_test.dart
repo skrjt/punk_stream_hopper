@@ -66,6 +66,7 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
 
   bool requestedPairing = false;
   bool attemptedDirectConnection = false;
+  StreamDisplayMode? requestedDisplayMode;
 
   @override
   Future<MediaDesktopClientSession> connectInvited(
@@ -73,8 +74,10 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
     required Future<bool> Function(String code) confirm,
     required VoidCallback onClosed,
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
   }) async {
     requestedPairing = true;
+    requestedDisplayMode = displayMode;
     throw const LanPairingException(HttpStatus.notFound);
   }
 
@@ -83,6 +86,7 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
     PairingInvitation invitation, {
     required VoidCallback onClosed,
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
   }) async {
     attemptedDirectConnection = true;
     throw StateError('Прямое подключение запрещено');
@@ -134,9 +138,14 @@ void main() {
           client.dispose();
         });
 
-        await client.connect(invitation, confirm: (_) async => true);
+        await client.connect(
+          invitation,
+          displayMode: StreamDisplayMode.extended,
+          confirm: (_) async => true,
+        );
 
         expect(legacy.requestedPairing, isTrue);
+        expect(legacy.requestedDisplayMode, StreamDisplayMode.extended);
         expect(legacy.attemptedDirectConnection, isFalse);
         expect(client.isConnected, isFalse);
         expect(

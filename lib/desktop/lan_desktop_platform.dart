@@ -9,17 +9,21 @@ import 'package:synchronized/synchronized.dart';
 
 import '../media/desktop_media.dart';
 import 'desktop_client_session.dart';
-import 'host_display.dart';
 import 'install_trust_store.dart';
 import 'stream_diagnostics.dart';
 
 /// Общий жизненный цикл LAN-сеанса для платформ с захватом рабочего стола.
 abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     implements RemoteDesktopPlatform<T>, HostGateway {
-  LanDesktopPlatform({required this._discovery, this._trust});
+  LanDesktopPlatform({
+    required this._discovery,
+    this._trust,
+    this._viewerDisplay,
+  });
 
   final LanDiscovery? _discovery;
   final InstallTrustStore? _trust;
+  final Size? Function()? _viewerDisplay;
 
   @override
   String get localName => Platform.localHostname;
@@ -32,7 +36,10 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
   HostGateway get host => this;
 
   /// Выбирает источник захвата и привязывает ввод к той же геометрии.
-  Future<ScreenCaptureSource> pinInputTarget(StreamProfile profile);
+  Future<ScreenCaptureSource> pinInputTarget(
+    StreamProfile profile,
+    StreamDisplayMode displayMode,
+  );
 
   Future<void> applyInput(RemoteInput input);
 
@@ -45,7 +52,6 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
   Future<HostSession> startHosting(StreamProfile profile) => openHost(profile);
 
   Future<HostSession> startDiscoverableHosting({
-    required HostDisplay display,
     required Future<bool> Function(LanPairingRequest) approve,
     required VoidCallback onInvitationChanged,
   }) => openHost(
@@ -62,7 +68,6 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     Stream<void>? targetLost,
     Future<bool> Function(LanPairingRequest)? approve,
     VoidCallback? onInvitationChanged,
-    Future<ScreenCaptureSource> Function(StreamProfile)? pinTarget,
   }) async {
     await prepare?.call();
     final trust = _trust;
@@ -71,13 +76,21 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       _discovery,
       releaseDisplay,
       onInvitationChanged,
-      pinTarget ?? pinInputTarget,
       trust?.deviceId,
     );
     try {
       final interface = await preferredLanInterface();
       final address =
           (interface?.address ?? InternetAddress.loopbackIPv4).address;
+      Future<String> accept(
+        String offer,
+        StreamProfile? requested, [
+        StreamDisplayMode? mode,
+      ]) => host.acceptOffer(
+        offer,
+        requested ?? profile,
+        mode ?? StreamDisplayMode.primary,
+      );
       host.signaling = await SignalHost.open(
         bindAddress: InternetAddress.anyIPv4,
         advertisedAddress: address,
@@ -90,8 +103,8 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
                 saveTrusted: trust.remember,
                 approve: approve,
               ),
-        onOffer: (offer, requested) =>
-            host.acceptOffer(offer, requested ?? profile),
+        onOffer: accept,
+        onDisplayOffer: accept,
       );
     } catch (_) {
       await releaseDisplay?.call();
@@ -107,13 +120,15 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     PairingInvitation invitation, {
     required void Function() onClosed,
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
   }) async {
     final session = await const DesktopMedia().openClient(onClosed: onClosed);
     try {
       final answer = await signalOffer(
         invitation,
         session.offer,
-        profile: profile,
+        profile: profile ?? _automaticViewerProfile(),
+        displayMode: displayMode,
       );
       await session.complete(answer);
       await session.waitUntilReady();
@@ -124,9 +139,17 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     }
   }
 
+  StreamProfile? _automaticViewerProfile() {
+    final size = _viewerDisplay?.call();
+    return size == null
+        ? null
+        : viewerStreamProfile(width: size.width, height: size.height);
+  }
+
   Future<T> connectDiscovered(
     String endpoint, {
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
     required Future<bool> Function(String code) confirm,
     required VoidCallback onClosed,
   }) async {
@@ -146,6 +169,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       trustedPeer: _trustedPeerAt(endpoint),
       onClosed: onClosed,
       profile: profile,
+      displayMode: displayMode,
     );
   }
 
@@ -154,6 +178,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     required Future<bool> Function(String code) confirm,
     required VoidCallback onClosed,
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
   }) => _connectPaired(
     address: invitation.endpoint.host,
     port: invitation.endpoint.port,
@@ -162,6 +187,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     manualInvitation: invitation,
     onClosed: onClosed,
     profile: profile,
+    displayMode: displayMode,
   );
 
   Future<T> _connectPaired({
@@ -172,6 +198,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     PairingInvitation? manualInvitation,
     required VoidCallback onClosed,
     StreamProfile? profile,
+    StreamDisplayMode? displayMode,
   }) async {
     final trust = _trust;
     if (trust == null) throw StateError('Сопряжение недоступно');
@@ -185,7 +212,12 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       manualInvitation: manualInvitation,
       saveTrusted: trust.remember,
     );
-    return connect(ticket, onClosed: onClosed, profile: profile);
+    return connect(
+      ticket,
+      onClosed: onClosed,
+      profile: profile,
+      displayMode: displayMode,
+    );
   }
 
   bool isTrustedDiscovered(String endpoint) => _trustedPeerAt(endpoint) != null;
@@ -234,7 +266,6 @@ final class _LanHostSession implements HostSession {
     this._discovery,
     this._releaseDisplay,
     this._onInvitationChanged,
-    this._pinTarget,
     this._deviceId,
   );
 
@@ -242,7 +273,6 @@ final class _LanHostSession implements HostSession {
   final LanDiscovery? _discovery;
   final Future<void> Function()? _releaseDisplay;
   final VoidCallback? _onInvitationChanged;
-  final Future<ScreenCaptureSource> Function(StreamProfile) _pinTarget;
   final String? _deviceId;
   final _lifecycle = Lock();
   final _inputQueue = Lock();
@@ -286,35 +316,38 @@ final class _LanHostSession implements HostSession {
     }
   }
 
-  Future<String> acceptOffer(String offer, StreamProfile profile) =>
-      _lifecycle.synchronized(() async {
-        if (_closing != null) throw StateError('Трансляция завершена');
-        try {
-          final display = await _pinTarget(profile);
-          final session = await DesktopMedia(screen: display).accept(
-            offer,
-            width: profile.width,
-            height: profile.height,
-            fps: profile.fps,
-            onInput: _onInput,
-            onClosed: _connectionLost,
-          );
-          if (_closing != null) {
-            await session.close();
-            throw StateError('Трансляция завершена');
-          }
-          _active = session;
-          _acceptInput = true;
-          return session.answer;
-        } catch (_) {
-          try {
-            await _platform.clearInputTarget();
-          } finally {
-            await _releaseDisplay?.call();
-          }
-          rethrow;
-        }
-      });
+  Future<String> acceptOffer(
+    String offer,
+    StreamProfile profile,
+    StreamDisplayMode displayMode,
+  ) => _lifecycle.synchronized(() async {
+    if (_closing != null) throw StateError('Трансляция завершена');
+    try {
+      final display = await _platform.pinInputTarget(profile, displayMode);
+      final session = await DesktopMedia(screen: display).accept(
+        offer,
+        width: profile.width,
+        height: profile.height,
+        fps: profile.fps,
+        onInput: _onInput,
+        onClosed: _connectionLost,
+      );
+      if (_closing != null) {
+        await session.close();
+        throw StateError('Трансляция завершена');
+      }
+      _active = session;
+      _acceptInput = true;
+      return session.answer;
+    } catch (_) {
+      try {
+        await _platform.clearInputTarget();
+      } finally {
+        await _releaseDisplay?.call();
+      }
+      rethrow;
+    }
+  });
 
   void _connectionLost() {
     _acceptInput = false;
