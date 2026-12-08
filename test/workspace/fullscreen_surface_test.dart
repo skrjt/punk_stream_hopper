@@ -24,8 +24,6 @@ class _FullscreenDesktop extends DesktopController {
   @override
   bool showStreamDiagnostics = true;
   @override
-  StreamPresentation streamPresentation = StreamPresentation.contain;
-  @override
   StreamProfile? requestedStreamProfile;
 
   final buttons = <(int, bool, double, double)>[];
@@ -38,12 +36,6 @@ class _FullscreenDesktop extends DesktopController {
   @override
   void setShowStreamDiagnostics(bool visible) {
     showStreamDiagnostics = visible;
-    notifyListeners();
-  }
-
-  @override
-  void setStreamPresentation(StreamPresentation presentation) {
-    streamPresentation = presentation;
     notifyListeners();
   }
 
@@ -104,6 +96,8 @@ void main() {
     expect(controller.buttons, isEmpty);
 
     await mouse.down(point);
+    await mouse.moveTo(bar);
+    await mouse.moveTo(point);
     await mouse.up();
     expect(controller.buttons, [
       (1, true, 0.125, 0.75),
@@ -125,50 +119,6 @@ void main() {
     await mouse.removePointer();
   });
 
-  testWidgets('Обрезает центр кадра 32:9 и сохраняет координаты ввода', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(1600, 450));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final controller = _FullscreenDesktop()
-      ..streamPresentation = StreamPresentation.cover;
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RemoteDesktopView(
-            controller: controller,
-            status: null,
-            onDisconnect: () {},
-            onFullscreen: () {},
-            onStopHosting: null,
-          ),
-        ),
-      ),
-    );
-
-    final texture = find.byKey(const ValueKey('fullscreen-texture'));
-    expect(tester.getRect(texture), const Rect.fromLTWH(0, -225, 1600, 900));
-    expect(
-      tester.getRect(
-        find.ancestor(of: texture, matching: find.byType(ClipRect)).first,
-      ),
-      const Rect.fromLTWH(0, 0, 1600, 450),
-    );
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    const point = Offset(200, 337.5);
-    await mouse.addPointer(location: point);
-    await mouse.down(point);
-    await mouse.moveTo(const Offset(200, -10));
-    await mouse.moveTo(point);
-    await mouse.up();
-    expect(controller.buttons, [
-      (1, true, 0.125, 0.625),
-      (1, false, 0.125, 0.625),
-    ]);
-    await mouse.removePointer();
-  });
-
   testWidgets('Показывает измерения и меняет качество из панели стрима', (
     tester,
   ) async {
@@ -180,6 +130,9 @@ void main() {
       fps: 57,
       bitrateMbps: 12.5,
       jitterMs: 34,
+      jitterBufferMs: 26,
+      droppedFrames: 4,
+      codec: 'H.264',
       packetLossPercent: null,
       roundTripMs: null,
       stalled: false,
@@ -201,10 +154,13 @@ void main() {
       ),
     );
 
-    final measurements = find.text('3840 × 2160 · 57 FPS · 12,5 Мбит/с');
+    final measurements = find.text(
+      '3840 × 2160 · 57 FPS · 12,5 Мбит/с · H.264',
+    );
     expect(measurements, findsOneWidget);
     expect(find.text('Джиттер 34,0 мс'), findsOneWidget);
     expect(find.text('Высокий джиттер'), findsOneWidget);
+    expect(find.text('Буфер 26,0 мс · Пропущено кадров: 4'), findsOneWidget);
     final texture = tester.getRect(
       find.byKey(const ValueKey('fullscreen-texture')),
     );
@@ -214,13 +170,10 @@ void main() {
 
     await tester.tap(find.byTooltip('Настройки стрима'));
     await tester.pumpAndSettle();
+    expect(find.text('Отображение'), findsNothing);
     await tester.tap(find.text('Разрешение'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('1440p').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Отображение'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Заполнить с обрезкой').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Показывать статистику стрима'));
     await tester.tap(find.text('Применить'));
@@ -231,7 +184,6 @@ void main() {
       height: 1440,
       fps: 60,
     ));
-    expect(controller.streamPresentation, StreamPresentation.cover);
     expect(controller.showStreamDiagnostics, isFalse);
     expect(find.text('Настройки стрима'), findsNothing);
     expect(measurements, findsNothing);

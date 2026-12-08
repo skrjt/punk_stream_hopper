@@ -201,6 +201,9 @@ class _DiagnosticsOverlay extends StatelessWidget {
         fps: fps,
         bitrateMbps: bitrate,
         jitterMs: jitter,
+        jitterBufferMs: jitterBuffer,
+        droppedFrames: droppedFrames,
+        codec: codec,
         packetLossPercent: loss,
         roundTripMs: roundTrip,
         stalled: stalled,
@@ -209,11 +212,17 @@ class _DiagnosticsOverlay extends StatelessWidget {
         if (width != null && height != null) '$width × $height',
         if (fps != null) '${fps.toStringAsFixed(0)} FPS',
         if (bitrate != null) '${_decimal(bitrate)} Мбит/с',
+        ?codec,
       ];
       final network = [
         if (jitter != null) 'Джиттер ${_decimal(jitter)} мс',
         if (loss != null) 'Потери ${_decimal(loss)}%',
         if (roundTrip != null) 'RTT ${roundTrip.toStringAsFixed(0)} мс',
+      ];
+      final playback = [
+        if (jitterBuffer != null) 'Буфер ${_decimal(jitterBuffer)} мс',
+        if (droppedFrames != null && droppedFrames > 0)
+          'Пропущено кадров: $droppedFrames',
       ];
       final warning = switch ((stalled, loss, jitter, roundTrip)) {
         (true, _, _, _) => 'Задержка кадров',
@@ -223,7 +232,10 @@ class _DiagnosticsOverlay extends StatelessWidget {
           'Высокая задержка сети',
         _ => null,
       };
-      if (video.isEmpty && network.isEmpty && warning == null) {
+      if (video.isEmpty &&
+          network.isEmpty &&
+          playback.isEmpty &&
+          warning == null) {
         return const SizedBox.shrink();
       }
 
@@ -249,6 +261,7 @@ class _DiagnosticsOverlay extends StatelessWidget {
                 children: [
                   if (video.isNotEmpty) Text(video.join(' · ')),
                   if (network.isNotEmpty) Text(network.join(' · ')),
+                  if (playback.isNotEmpty) Text(playback.join(' · ')),
                   if (warning != null)
                     Text(
                       warning,

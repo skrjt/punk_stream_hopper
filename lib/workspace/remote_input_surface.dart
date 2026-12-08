@@ -64,40 +64,21 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
 
     return ColoredBox(
       color: const Color(0xFF08070D),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final size = constraints.biggest;
-          if (size.isEmpty || !size.isFinite) return const SizedBox.shrink();
-
-          final viewport = Offset.zero & size;
-          final widthFits = size.width / aspectRatio <= size.height;
-          final fitWidth = switch (_controller.streamPresentation) {
-            StreamPresentation.contain => widthFits,
-            StreamPresentation.cover => !widthFits,
-          };
-          final frameSize = fitWidth
-              ? Size(size.width, size.width / aspectRatio)
-              : Size(size.height * aspectRatio, size.height);
-          final frame = Alignment.center.inscribe(frameSize, viewport);
-          return _buildInputTarget(
-            frame,
-            frame.intersect(viewport),
-            ClipRect(
-              child: OverflowBox(
-                minWidth: frame.width,
-                maxWidth: frame.width,
-                minHeight: frame.height,
-                maxHeight: frame.height,
-                child: _controller.buildSurface(),
-              ),
+      child: Center(
+        child: AspectRatio(
+          aspectRatio: aspectRatio,
+          child: LayoutBuilder(
+            builder: (context, constraints) => _buildInputTarget(
+              constraints.biggest,
+              _controller.buildSurface(),
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildInputTarget(Rect frame, Rect visible, Widget surface) => Focus(
+  Widget _buildInputTarget(Size size, Widget surface) => Focus(
     focusNode: _focus,
     onFocusChange: (hasFocus) {
       if (!hasFocus) _releaseInput();
@@ -107,38 +88,32 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
       behavior: HitTestBehavior.opaque,
       onPointerDown: (event) {
         if (!_acceptsInput) return;
-        if (visible.contains(event.localPosition)) {
-          _suppressedButtons = 0;
-          _focus.requestFocus();
-        }
-        _handlePointer(event, frame, visible);
+        _suppressedButtons = 0;
+        _focus.requestFocus();
+        _handlePointer(event, size);
       },
-      onPointerHover: (event) => _handlePointer(event, frame, visible),
-      onPointerMove: (event) => _handlePointer(event, frame, visible),
-      onPointerUp: (event) => _handlePointer(event, frame, visible),
+      onPointerHover: (event) => _handlePointer(event, size),
+      onPointerMove: (event) => _handlePointer(event, size),
+      onPointerUp: (event) => _handlePointer(event, size),
       onPointerCancel: (_) => _releaseInput(),
       onPointerSignal: (event) {
-        if (!_acceptsInput ||
-            event is! PointerScrollEvent ||
-            !visible.contains(event.localPosition)) {
-          return;
-        }
+        if (!_acceptsInput || event is! PointerScrollEvent) return;
         _controller.scroll(event.scrollDelta.dx, event.scrollDelta.dy);
       },
       child: surface,
     ),
   );
 
-  void _handlePointer(PointerEvent event, Rect frame, Rect visible) {
-    if (!_acceptsInput) return;
-    if (!visible.contains(event.localPosition)) {
+  void _handlePointer(PointerEvent event, Size size) {
+    if (!_acceptsInput || size.isEmpty) return;
+    if (!(Offset.zero & size).contains(event.localPosition)) {
       _suppressedButtons = event.buttons;
       _updateButtons(0, _lastPosition);
       return;
     }
     final position = Offset(
-      (event.localPosition.dx - frame.left) / frame.width,
-      (event.localPosition.dy - frame.top) / frame.height,
+      event.localPosition.dx / size.width,
+      event.localPosition.dy / size.height,
     );
     _lastPosition = position;
     if (event is PointerHoverEvent || event is PointerMoveEvent) {

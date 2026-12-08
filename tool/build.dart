@@ -17,17 +17,113 @@ Future<void> main(List<String> arguments) async {
         'Запустите скрипт через Dart из Flutter SDK, например fvm dart run tool/build.dart',
       );
     }
+    final signingFile = File.fromUri(
+      project.uri.resolve('.punk-macos-signing-identity'),
+    );
+    final identity = target == 'macos'
+        ? await _macSigningIdentity(signingFile)
+        : null;
     await _run(
       flutter.path,
       ['build', target, '--release'],
       project.path,
       batch: Platform.isWindows,
     );
+    if (target == 'macos') {
+      if (identity != null) {
+        await _signMacApp(project, identity);
+        await signingFile.writeAsString('$identity\n', flush: true);
+      } else {
+        stderr.writeln(
+          'Сборка macOS с временной подписью. Для сохранения разрешений '
+          'добавьте сертификат Apple Development или Developer ID Application.',
+        );
+      }
+    }
     await _package(target, project);
   } on Object catch (error) {
     stderr.writeln(error);
     exitCode = 1;
   }
+}
+
+const _macSigningVariable = 'PUNK_MACOS_SIGNING_IDENTITY';
+
+Future<String?> _macSigningIdentity(File signingFile) async {
+  final result = await Process.run('/usr/bin/security', [
+    'find-identity',
+    '-v',
+    '-p',
+    'codesigning',
+  ]);
+  if (result.exitCode != 0) {
+    throw StateError(
+      'Не удалось прочитать сертификаты подписи в Связке ключей',
+    );
+  }
+  final pinned = await signingFile.exists()
+      ? await signingFile.readAsString()
+      : null;
+  return selectMacSigningIdentity(
+    result.stdout as String,
+    preferred: Platform.environment[_macSigningVariable] ?? pinned,
+  );
+}
+
+/// Возвращает отпечаток действующего сертификата Apple из вывода security.
+String? selectMacSigningIdentity(String available, {String? preferred}) {
+  final identities = RegExp(
+    r'^\s*\d+\) ([0-9A-Fa-f]{40}) "((?:Apple Development|Developer ID Application): [^"\n]+)"',
+    multiLine: true,
+  ).allMatches(available);
+  final selection = preferred?.trim();
+  final matches = {
+    for (final identity in identities)
+      if (selection == null ||
+          selection == identity.group(2) ||
+          selection.toUpperCase() == identity.group(1)!.toUpperCase())
+        identity.group(1)!.toUpperCase(),
+  };
+  if (matches.length == 1) return matches.single;
+  if (matches.isEmpty && selection == null) return null;
+  if (matches.isEmpty) {
+    throw StateError(
+      'Закреплённый сертификат подписи macOS недоступен. '
+      'Проверьте Связку ключей или укажите $_macSigningVariable.',
+    );
+  }
+  throw StateError(
+    'Найдено несколько сертификатов подписи macOS. '
+    'Укажите отпечаток нужного в $_macSigningVariable.',
+  );
+}
+
+Directory _macApp(Directory project) => Directory.fromUri(
+  project.uri.resolve(
+    'build/macos/Build/Products/Release/punk_stream_hopper.app/',
+  ),
+);
+
+Future<void> _signMacApp(Directory project, String identity) async {
+  final app = _macApp(project).path;
+  const codesign = '/usr/bin/codesign';
+  await _run(codesign, [
+    '--force',
+    '--sign',
+    identity,
+    '--timestamp=none',
+    '--entitlements',
+    'macos/Runner/Release.entitlements',
+    app,
+  ], project.path);
+  await _run(codesign, [
+    '--verify',
+    '--strict',
+    '-R',
+    '=anchor apple generic',
+    app,
+  ], project.path);
+  await _run(codesign, ['--verify', '--deep', '--strict', app], project.path);
 }
 
 /// Выбирает цель сборки, которую умеет собирать текущий компьютер
@@ -74,17 +170,12 @@ Future<void> _package(String target, Directory project) async {
         '.',
       ], project.path);
     } else {
-      final app = Directory.fromUri(
-        project.uri.resolve(
-          'build/macos/Build/Products/Release/punk_stream_hopper.app/',
-        ),
-      );
       await _run('/usr/bin/ditto', [
         '-c',
         '-k',
         '--sequesterRsrc',
         '--keepParent',
-        app.path,
+        _macApp(project).path,
         bundle.path,
       ], project.path);
     }

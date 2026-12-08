@@ -27,7 +27,6 @@ class _StreamSettingsDialog extends StatefulWidget {
 
 class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
   late StreamProfile? _profile = widget.controller.requestedStreamProfile;
-  late StreamPresentation _presentation = widget.controller.streamPresentation;
   late bool _showDiagnostics = widget.controller.showStreamDiagnostics;
   bool _isApplying = false;
   String? _error;
@@ -48,28 +47,6 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
               initialProfile: _profile,
               enabled: !_isApplying,
               onChanged: (profile) => setState(() => _profile = profile),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<StreamPresentation>(
-              initialValue: _presentation,
-              decoration: const InputDecoration(labelText: 'Отображение'),
-              items: const [
-                DropdownMenuItem(
-                  value: StreamPresentation.contain,
-                  child: Text('Вместить целиком'),
-                ),
-                DropdownMenuItem(
-                  value: StreamPresentation.cover,
-                  child: Text('Заполнить с обрезкой'),
-                ),
-              ],
-              onChanged: _isApplying
-                  ? null
-                  : (presentation) {
-                      if (presentation != null) {
-                        setState(() => _presentation = presentation);
-                      }
-                    },
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -107,7 +84,6 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
         await controller.updateStreamProfile(_profile);
       }
       if (!mounted) return;
-      controller.setStreamPresentation(_presentation);
       controller.setShowStreamDiagnostics(_showDiagnostics);
       Navigator.of(context).pop();
     } catch (error) {

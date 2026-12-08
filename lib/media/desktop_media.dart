@@ -117,7 +117,8 @@ class DesktopMedia {
   }
 
   Future<RTCPeerConnection> _createPeer() async {
-    await WebRTC.initialize(options: {'zeroPlayoutDelay': true});
+    // Стандартный буфер WebRTC сглаживает неравномерную доставку по Wi-Fi.
+    await WebRTC.initialize();
     return createPeerConnection({
       'iceServers': <Object>[],
       'sdpSemantics': 'unified-plan',

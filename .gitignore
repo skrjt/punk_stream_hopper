@@ -5,6 +5,7 @@
 *.swp
 .DS_Store
 .punk-stream-hopper/
+.punk-macos-signing-identity
 .atom/
 .build/
 .buildlog/

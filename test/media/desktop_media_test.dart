@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:punk_macos/punk_macos.dart';
 import 'package:punk_stream_hopper/desktop/desktop_session_controller.dart';
 import 'package:punk_stream_hopper/desktop/lan_desktop_platform.dart';
@@ -424,6 +425,22 @@ void main() {
       );
     });
 
+    test(
+      'Инициализирует WebRTC со стандартным буфером воспроизведения',
+      () async {
+        final wasInitialized = WebRTC.initialized;
+        WebRTC.initialized = false;
+        addTearDown(() => WebRTC.initialized = wasInitialized);
+        platform.gathersImmediately = true;
+        final session = await media.openClient(onClosed: () {});
+        addTearDown(session.close);
+
+        expect(platform.calls.first.method, 'initialize');
+        final options = platform.argumentsFor('initialize').single['options'];
+        expect(options, isNot(contains('zeroPlayoutDelay')));
+      },
+    );
+
     test('Возвращает предложение после сбора локального кандидата', () async {
       final opening = media.openClient(onClosed: () {});
       await platform.gatheringRequested.future;
@@ -657,7 +674,21 @@ void main() {
             'id': 'video',
             'type': 'inbound-rtp',
             'timestamp': 1000000,
-            'values': {'kind': 'video', 'framesPerSecond': 58, 'jitter': 0.035},
+            'values': {
+              'kind': 'video',
+              'framesPerSecond': 58,
+              'jitter': 0.035,
+              'codecId': 'video-codec',
+              'framesDropped': 11,
+              'jitterBufferDelay': 2.0,
+              'jitterBufferEmittedCount': 100,
+            },
+          },
+          {
+            'id': 'video-codec',
+            'type': 'codec',
+            'timestamp': 1000000,
+            'values': {'mimeType': 'video/H264'},
           },
           {
             'id': 'transport',
@@ -691,6 +722,32 @@ void main() {
         );
         expect(measured.jitterMs, 35);
         expect(measured.roundTripMs, 40);
+        expect(measured.codec, 'H.264');
+        expect(measured.jitterBufferMs, isNull);
+
+        final updated = Completer<void>();
+        session.streamDiagnostics.addListener(() {
+          if (session.streamDiagnostics.value?.droppedFrames != null &&
+              !updated.isCompleted) {
+            updated.complete();
+          }
+        });
+        platform.stats[0] = {
+          ...platform.stats[0],
+          'timestamp': 2500000,
+          'values': {
+            ...platform.stats[0]['values'] as Map<String, Object>,
+            'framesDropped': 14,
+            'jitterBufferDelay': 2.6,
+            'jitterBufferEmittedCount': 120,
+          },
+        };
+        await updated.future.timeout(const Duration(seconds: 4));
+        expect(
+          session.streamDiagnostics.value!.jitterBufferMs,
+          closeTo(30, 0.01),
+        );
+        expect(session.streamDiagnostics.value!.droppedFrames, 3);
       },
     );
 

@@ -40,7 +40,6 @@ final class DesktopSessionController extends DesktopController {
   bool _isConnecting = false;
   bool _isFullscreen = false;
   bool _showStreamDiagnostics = true;
-  StreamPresentation _streamPresentation = StreamPresentation.contain;
   bool _closed = false;
   bool _viewerActive = true;
   Timer? _backgroundDelay;
@@ -100,21 +99,11 @@ final class DesktopSessionController extends DesktopController {
   bool get showStreamDiagnostics => _showStreamDiagnostics;
 
   @override
-  StreamPresentation get streamPresentation => _streamPresentation;
-
-  @override
   StreamProfile? get requestedStreamProfile => _requestedStreamProfile;
 
   @override
   void setShowStreamDiagnostics(bool visible) {
     _showStreamDiagnostics = visible;
-    _notify();
-  }
-
-  @override
-  void setStreamPresentation(StreamPresentation presentation) {
-    if (_streamPresentation == presentation) return;
-    _streamPresentation = presentation;
     _notify();
   }
 
