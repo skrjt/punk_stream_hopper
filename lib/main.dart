@@ -85,6 +85,8 @@ class _SessionLifecycleState extends State<_SessionLifecycle> {
   void initState() {
     super.initState();
     _listener = AppLifecycleListener(
+      onStateChange: (state) =>
+          widget.controller.setViewerActive(state == AppLifecycleState.resumed),
       onExitRequested: () async {
         try {
           await widget.controller.shutdown();

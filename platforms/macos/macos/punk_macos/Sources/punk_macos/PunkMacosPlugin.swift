@@ -195,9 +195,17 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
     stopHostingDisplay()
     await previous?.process.close()
 
-    for scale in [1.0, 0.75, 0.5] {
-      let pixelWidth = Int(Double(width) * scale) & ~1
-      let pixelHeight = Int(Double(height) * scale) & ~1
+    let fullWidth = width & ~1
+    let fullHeight = height & ~1
+    var candidates = [(fullWidth, fullHeight)]
+    if fullWidth == 3840 {
+      // Some versions of WindowServer reject a 3840-wide mode at 1x scale.
+      candidates.append((3838, fullHeight))
+    }
+    for scale in [0.75, 0.5] {
+      candidates.append((Int(Double(width) * scale) & ~1, Int(Double(height) * scale) & ~1))
+    }
+    for (pixelWidth, pixelHeight) in candidates {
       guard pixelWidth >= 320 && pixelHeight >= 240 else { break }
       do {
         let process = try VirtualDisplayProcess(

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart' show PlatformException;
@@ -29,6 +30,7 @@ final class DesktopSessionController extends DesktopController {
   final Future<void> Function(bool) _fullscreen;
   final _clientOperations = Lock();
   final _hostOperations = Lock();
+  final _qualityOperations = Lock();
   late final StreamSubscription<List<DiscoveredPeer>> _discovery;
   DesktopClientSession? _client;
   HostSession? _host;
@@ -38,7 +40,11 @@ final class DesktopSessionController extends DesktopController {
   bool _isConnecting = false;
   bool _isFullscreen = false;
   bool _showStreamDiagnostics = true;
+  StreamPresentation _streamPresentation = StreamPresentation.contain;
   bool _closed = false;
+  bool _viewerActive = true;
+  Timer? _backgroundDelay;
+  MediaDesktopClientSession? _backgroundClient;
   StreamProfile? _requestedStreamProfile;
   String? _status;
 
@@ -94,6 +100,9 @@ final class DesktopSessionController extends DesktopController {
   bool get showStreamDiagnostics => _showStreamDiagnostics;
 
   @override
+  StreamPresentation get streamPresentation => _streamPresentation;
+
+  @override
   StreamProfile? get requestedStreamProfile => _requestedStreamProfile;
 
   @override
@@ -103,25 +112,88 @@ final class DesktopSessionController extends DesktopController {
   }
 
   @override
-  Future<void> updateStreamProfile(StreamProfile? profile) async {
-    final client = _client;
-    if (client is! MediaDesktopClientSession) {
-      throw StateError('Настройки доступны в активном сеансе');
-    }
-    final applied = await client.updateStreamProfile(
-      profile ?? automaticStreamProfile,
-    );
-    if (!identical(_client, client)) return;
-    _requestedStreamProfile = profile;
-    if (profile != null &&
-        (applied.width < profile.width || applied.height < profile.height)) {
-      _status =
-          'Текущий источник ограничивает поток до '
-          '${applied.width} × ${applied.height}';
-    } else {
-      _status = null;
-    }
+  void setStreamPresentation(StreamPresentation presentation) {
+    if (_streamPresentation == presentation) return;
+    _streamPresentation = presentation;
     _notify();
+  }
+
+  @override
+  Future<void> updateStreamProfile(StreamProfile? profile) =>
+      _qualityOperations.synchronized(() async {
+        final client = _client;
+        if (client is! MediaDesktopClientSession) {
+          throw StateError('Настройки доступны в активном сеансе');
+        }
+        final encoding = client.encodingProfile(profile);
+        final background = !_viewerActive;
+        if (background) _backgroundClient = client;
+        final applied = await client.updateStreamProfile(
+          background ? _backgroundProfile(encoding) : encoding,
+        );
+        if (!identical(_client, client)) return;
+        _backgroundClient = background ? client : null;
+        _requestedStreamProfile = profile;
+        if (!background &&
+            profile != null &&
+            (applied.width < encoding.width ||
+                applied.height < encoding.height)) {
+          _status =
+              'Текущий источник ограничивает поток до '
+              '${applied.width} × ${applied.height}';
+        } else {
+          _status = null;
+        }
+        _notify();
+      });
+
+  /// Снижает нагрузку на видеотракт только у активного сеанса просмотра.
+  void setViewerActive(bool active) {
+    if (_closed || _viewerActive == active) return;
+    _viewerActive = active;
+    final client = _client;
+    if (client is MediaDesktopClientSession) _scheduleViewerQuality(client);
+  }
+
+  void _scheduleViewerQuality(MediaDesktopClientSession client) {
+    _backgroundDelay?.cancel();
+    _backgroundDelay = null;
+    if (_viewerActive) {
+      unawaited(_adjustViewerQuality(client));
+    } else {
+      _backgroundDelay = Timer(const Duration(milliseconds: 450), () {
+        _backgroundDelay = null;
+        unawaited(_adjustViewerQuality(client));
+      });
+    }
+  }
+
+  Future<void> _adjustViewerQuality(MediaDesktopClientSession client) =>
+      _qualityOperations.synchronized(() async {
+        if (_closed || !identical(_client, client)) return;
+        final background = !_viewerActive;
+        if (background == identical(_backgroundClient, client)) return;
+        final encoding = client.encodingProfile(_requestedStreamProfile);
+        if (background) _backgroundClient = client;
+        try {
+          await client.updateStreamProfile(
+            background ? _backgroundProfile(encoding) : encoding,
+          );
+          if (!background && identical(_client, client)) {
+            _backgroundClient = null;
+          }
+        } catch (error) {
+          stderr.writeln(
+            'Не удалось автоматически изменить качество (${error.runtimeType})',
+          );
+        }
+      });
+
+  StreamProfile _backgroundProfile(StreamProfile encoding) {
+    return encodingProfileForDesktop(
+      (width: 1280, height: 720, fps: math.min(15, encoding.fps)),
+      (width: encoding.width, height: encoding.height),
+    );
   }
 
   @override
@@ -228,6 +300,10 @@ final class DesktopSessionController extends DesktopController {
     try {
       await _openClient(open);
       if (_client != null) _requestedStreamProfile = profile;
+      if (_client case final MediaDesktopClientSession client
+          when !_viewerActive) {
+        _scheduleViewerQuality(client);
+      }
     } catch (error, stackTrace) {
       _recordFailure('Не удалось подключиться', error, stackTrace);
     } finally {
@@ -326,6 +402,9 @@ final class DesktopSessionController extends DesktopController {
     final session = _client;
     if (session == null) return;
     _client = null;
+    _backgroundDelay?.cancel();
+    _backgroundDelay = null;
+    _backgroundClient = null;
     session.aspectRatioChanges.removeListener(_notify);
     session.sendInput(const ReleaseInput());
     _notify();

@@ -21,7 +21,7 @@ final class WindowsRemoteDesktopPlatform
 
   @override
   Future<ScreenCaptureSource> pinInputTarget(
-    StreamProfile profile,
+    StreamDesktopSize size,
     StreamDisplayMode displayMode,
   ) async {
     if (displayMode == StreamDisplayMode.extended) {
@@ -65,11 +65,13 @@ final class WindowsRemoteDesktopPlatform
   }
 
   @override
-  WindowsClientSession createClient(MediaClientSession session) =>
-      WindowsClientSession(session);
+  WindowsClientSession createClient(
+    MediaClientSession session,
+    StreamDesktopSize? desktopSize,
+  ) => WindowsClientSession(session, desktopSize);
 }
 
 /// Сеанс просмотра в Windows.
 final class WindowsClientSession extends MediaDesktopClientSession {
-  WindowsClientSession(super.media);
+  WindowsClientSession(super.media, [super.desktopSize]);
 }

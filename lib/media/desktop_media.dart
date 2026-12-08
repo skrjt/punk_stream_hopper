@@ -90,10 +90,11 @@ class DesktopMedia {
     final renderer = RTCVideoRenderer();
     try {
       await renderer.initialize();
-      await peer.addTransceiver(
+      final videoReceiver = await peer.addTransceiver(
         kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
+      await _preferH264(videoReceiver);
       final input = await peer.createDataChannel(
         _inputLabel,
         RTCDataChannelInit(),
@@ -122,6 +123,29 @@ class DesktopMedia {
       'sdpSemantics': 'unified-plan',
       'bundlePolicy': 'max-bundle',
     });
+  }
+
+  Future<void> _preferH264(RTCRtpTransceiver transceiver) async {
+    // У Windows RTP-трансивер доступен по ID до создания SDP. Порядок
+    // кодеков в предложении зрителя задаёт предпочтение для отправителя.
+    if (defaultTargetPlatform != TargetPlatform.windows ||
+        transceiver.transceiverId.isEmpty) {
+      return;
+    }
+    try {
+      final capabilities = await getRtpReceiverCapabilities('video');
+      final codecs = capabilities.codecs ?? const <RTCRtpCodecCapability>[];
+      bool isH264(RTCRtpCodecCapability codec) =>
+          codec.mimeType.toLowerCase() == 'video/h264';
+      final h264 = codecs.where(isH264).toList();
+      if (h264.isEmpty) return;
+      await transceiver.setCodecPreferences([
+        ...h264,
+        ...codecs.where((codec) => !isH264(codec)),
+      ]);
+    } catch (error) {
+      debugPrint('Не удалось изменить порядок видеокодеков: $error');
+    }
   }
 
   Future<String> _screenSourceId(String? sourceId) async {
@@ -155,6 +179,7 @@ class DesktopMedia {
     // Нативный плагин представляет ряд незаданных параметров нулями
     // Передаём только нужные изменения, чтобы сохранить значения кодировщика
     final limits = RTCRtpParameters(
+      degradationPreference: RTCDegradationPreference.MAINTAIN_FRAMERATE,
       encodings: [
         for (final encoding in encodings)
           RTCRtpEncoding(

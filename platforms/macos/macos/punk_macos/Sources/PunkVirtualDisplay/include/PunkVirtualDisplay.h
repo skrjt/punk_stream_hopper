@@ -8,7 +8,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable instancetype)initWithPixelWidth:(uint32_t)pixelWidth
                                 pixelHeight:(uint32_t)pixelHeight
-                                      hiDPI:(BOOL)hiDPI
                                       error:(NSError *_Nullable *_Nullable)error NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;

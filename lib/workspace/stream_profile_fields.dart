@@ -61,10 +61,9 @@ class _StreamProfileFieldsState extends State<StreamProfileFields> {
   StreamProfile? get _profile {
     if (_resolution == _Resolution.auto) {
       if (_frameRate == _FrameRate.auto) return null;
-      final size = View.of(context).display.size;
-      return viewerStreamProfile(
-        width: size.width,
-        height: size.height,
+      return (
+        width: automaticStreamQuality.width,
+        height: automaticStreamQuality.height,
         fps: _frameRate.fps,
       );
     }

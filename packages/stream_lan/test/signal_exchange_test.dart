@@ -249,6 +249,57 @@ void main() {
       );
     }
 
+    for (final size in [(width: 1920, height: 1080), null]) {
+      test('Передаёт независимый размер рабочего стола $size', () async {
+        const expected = (width: 2560, height: 1440, fps: 60);
+        final host = await _open(
+          (_, _) async => fail('Вызван обработчик без режима дисплея'),
+          onDisplayOffer: (_, _, _) async =>
+              fail('Вызван обработчик без размера рабочего стола'),
+          onDesktopOffer: (offer, profile, mode, desktopSize) async {
+            expect(offer, 'offer');
+            expect(profile, expected);
+            expect(mode, StreamDisplayMode.extended);
+            expect(desktopSize, size);
+            return 'answer';
+          },
+        );
+
+        expect(
+          await signalOffer(
+            host.invitation,
+            'offer',
+            profile: expected,
+            displayMode: StreamDisplayMode.extended,
+            desktopSize: size,
+          ),
+          'answer',
+        );
+      });
+    }
+
+    test('Выбор размера сохраняет режим для прежнего обработчика', () async {
+      final host = await _open(
+        (_, _) async => fail('Вызван обработчик без режима дисплея'),
+        onDisplayOffer: (offer, profile, mode) async {
+          expect(offer, 'offer');
+          expect(profile, isNull);
+          expect(mode, StreamDisplayMode.extended);
+          return 'answer';
+        },
+      );
+
+      expect(
+        await signalOffer(
+          host.invitation,
+          'offer',
+          displayMode: StreamDisplayMode.extended,
+          desktopSize: (width: 3840, height: 2160),
+        ),
+        'answer',
+      );
+    });
+
     test(
       'Старый хост принимает прежнее предложение и отклоняет выбор дисплея',
       () async {
@@ -304,6 +355,7 @@ void main() {
             invitation,
             'offer',
             profile: (width: 3840, height: 2160, fps: 60),
+            desktopSize: (width: 1920, height: 1080),
           ),
           'answer',
         );
@@ -405,6 +457,136 @@ void main() {
           invitation,
           'offer',
           displayMode: StreamDisplayMode.extended,
+        ),
+        'answer 1',
+      );
+    });
+
+    test('Проверяет подпись размера рабочего стола до захвата', () async {
+      var offers = 0;
+      final host = await _open(
+        (_, _) async => fail('Вызван обработчик без размера рабочего стола'),
+        onDesktopOffer: (_, _, _, size) async {
+          expect(size, (width: 1920, height: 1080));
+          return 'answer ${++offers}';
+        },
+      );
+      final invitation = host.invitation;
+      const desktop = [1920, 1080];
+      const originalProfile = [2560, 1440, 60];
+      final desktopProof = invitation.sign(
+        role: 'desktop',
+        nonce: _testNonce,
+        description: jsonEncode([
+          'offer',
+          'extended',
+          originalProfile,
+          desktop,
+        ]),
+      );
+      final desktopFields = {'desktop': desktop, 'desktopProof': desktopProof};
+
+      Map<String, Object> signedOffer(
+        Map<String, Object> desktopFields, {
+        String description = 'offer',
+        String mode = 'extended',
+        List<int> profile = originalProfile,
+        String nonce = _testNonce,
+      }) => _offer(invitation, description, {
+        'displayMode': mode,
+        'profile': profile,
+        'profileProof': _profileProof(
+          invitation,
+          description,
+          profile,
+          nonce: nonce,
+        ),
+        'proof': invitation.sign(
+          role: 'offer-display',
+          nonce: nonce,
+          description: jsonEncode([description, mode, profile]),
+        ),
+        ...desktopFields,
+      }, nonce: nonce);
+
+      for (final request in [
+        signedOffer({'desktop': desktop}),
+        signedOffer({
+          ...desktopFields,
+          'desktop': [1280, 720],
+        }),
+        signedOffer(desktopFields, description: 'changed SDP'),
+        signedOffer(desktopFields, mode: 'primary'),
+        signedOffer(desktopFields, profile: [2560, 1440, 30]),
+        signedOffer(desktopFields, nonce: 'z' * 22),
+      ]) {
+        expect(await _request(invitation, request), HttpStatus.forbidden);
+      }
+      expect(
+        await _request(invitation, signedOffer({'desktopProof': desktopProof})),
+        HttpStatus.badRequest,
+      );
+      expect(offers, 0);
+
+      expect(
+        await _request(invitation, signedOffer(desktopFields)),
+        HttpStatus.ok,
+      );
+      expect(offers, 1);
+    });
+
+    test('Проверяет диапазон и форму размера рабочего стола', () async {
+      var offers = 0;
+      final host = await _open(
+        (_, _) async => fail('Вызван обработчик без размера рабочего стола'),
+        onDesktopOffer: (_, _, _, size) async {
+          expect(size, (width: 320, height: 240));
+          return 'answer ${++offers}';
+        },
+      );
+      final invitation = host.invitation;
+      const invalidSizes = [
+        (width: 318, height: 1080),
+        (width: 3842, height: 1080),
+        (width: 1921, height: 1080),
+        (width: 1920, height: 238),
+        (width: 1920, height: 2162),
+        (width: 1920, height: 1081),
+      ];
+      for (final invalid in invalidSizes) {
+        await expectLater(
+          signalOffer(invitation, 'offer', desktopSize: invalid),
+          throwsFormatException,
+        );
+      }
+      for (final desktop in [
+        for (final size in invalidSizes) [size.width, size.height],
+        [320, 240, 60],
+        [320.0, 240],
+      ]) {
+        final proof = invitation.sign(
+          role: 'desktop',
+          nonce: _testNonce,
+          description: jsonEncode(['offer', null, null, desktop]),
+        );
+        expect(
+          await _request(
+            invitation,
+            _offer(invitation, 'offer', {
+              'desktop': desktop,
+              'desktopProof': proof,
+            }),
+          ),
+          HttpStatus.badRequest,
+        );
+      }
+
+      expect(offers, 0);
+      expect(
+        await signalOffer(
+          invitation,
+          'offer',
+          desktopSize: (width: 320, height: 240),
         ),
         'answer 1',
       );
@@ -566,12 +748,20 @@ Future<SignalHost> _open(
   Future<String> Function(String, StreamProfile?) callback, {
   Future<String> Function(String, StreamProfile?, StreamDisplayMode?)?
   onDisplayOffer,
+  Future<String> Function(
+    String,
+    StreamProfile?,
+    StreamDisplayMode?,
+    StreamDesktopSize?,
+  )?
+  onDesktopOffer,
 }) async {
   final host = await SignalHost.open(
     bindAddress: InternetAddress.loopbackIPv4,
     advertisedAddress: '127.0.0.1',
     onOffer: callback,
     onDisplayOffer: onDisplayOffer,
+    onDesktopOffer: onDesktopOffer,
   );
   addTearDown(host.close);
   return host;

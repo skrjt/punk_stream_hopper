@@ -37,7 +37,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
 
   /// Выбирает источник захвата и привязывает ввод к той же геометрии.
   Future<ScreenCaptureSource> pinInputTarget(
-    StreamProfile profile,
+    StreamDesktopSize size,
     StreamDisplayMode displayMode,
   );
 
@@ -46,7 +46,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
   /// Освобождает ввод и сбрасывает привязку к экрану, в том числе после ошибки.
   Future<void> clearInputTarget();
 
-  T createClient(MediaClientSession session);
+  T createClient(MediaClientSession session, StreamDesktopSize? desktopSize);
 
   @override
   Future<HostSession> startHosting(StreamProfile profile) => openHost(profile);
@@ -86,10 +86,12 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
         String offer,
         StreamProfile? requested, [
         StreamDisplayMode? mode,
+        StreamDesktopSize? desktopSize,
       ]) => host.acceptOffer(
         offer,
         requested ?? profile,
         mode ?? StreamDisplayMode.primary,
+        desktopSize,
       );
       host.signaling = await SignalHost.open(
         bindAddress: InternetAddress.anyIPv4,
@@ -105,6 +107,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
               ),
         onOffer: accept,
         onDisplayOffer: accept,
+        onDesktopOffer: accept,
       );
     } catch (_) {
       await releaseDisplay?.call();
@@ -122,28 +125,36 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
   }) async {
+    final desktopSize = _viewerDesktopSize();
+    final encoding = desktopSize == null
+        ? profile
+        : encodingProfileForDesktop(
+            profile ?? automaticStreamQuality,
+            desktopSize,
+          );
     final session = await const DesktopMedia().openClient(onClosed: onClosed);
     try {
       final answer = await signalOffer(
         invitation,
         session.offer,
-        profile: profile ?? _automaticViewerProfile(),
+        profile: encoding,
         displayMode: displayMode,
+        desktopSize: desktopSize,
       );
       await session.complete(answer);
       await session.waitUntilReady();
-      return createClient(session);
+      return createClient(session, desktopSize);
     } catch (_) {
       await session.close();
       rethrow;
     }
   }
 
-  StreamProfile? _automaticViewerProfile() {
+  StreamDesktopSize? _viewerDesktopSize() {
     final size = _viewerDisplay?.call();
-    return size == null
-        ? null
-        : viewerStreamProfile(width: size.width, height: size.height);
+    if (size == null) return null;
+    final desktop = viewerStreamProfile(width: size.width, height: size.height);
+    return (width: desktop.width, height: desktop.height);
   }
 
   Future<T> connectDiscovered(
@@ -237,9 +248,10 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
 
 /// Просмотр рабочего стола и доступ к нативной поверхности видеодорожки.
 class MediaDesktopClientSession implements DesktopClientSession {
-  MediaDesktopClientSession(this.media);
+  MediaDesktopClientSession(this.media, [this._desktopSize]);
 
   final MediaClientSession media;
+  final StreamDesktopSize? _desktopSize;
 
   @override
   ValueListenable<double?> get aspectRatioChanges => media.aspectRatioChanges;
@@ -249,6 +261,14 @@ class MediaDesktopClientSession implements DesktopClientSession {
 
   Future<StreamProfile> updateStreamProfile(StreamProfile profile) =>
       media.updateStreamProfile(profile);
+
+  StreamProfile encodingProfile(StreamProfile? quality) {
+    final target = quality ?? automaticStreamQuality;
+    final desktopSize = _desktopSize;
+    return desktopSize == null
+        ? target
+        : encodingProfileForDesktop(target, desktopSize);
+  }
 
   @override
   Widget buildSurface() => media.buildSurface();
@@ -320,10 +340,14 @@ final class _LanHostSession implements HostSession {
     String offer,
     StreamProfile profile,
     StreamDisplayMode displayMode,
+    StreamDesktopSize? desktopSize,
   ) => _lifecycle.synchronized(() async {
     if (_closing != null) throw StateError('Трансляция завершена');
     try {
-      final display = await _platform.pinInputTarget(profile, displayMode);
+      final display = await _platform.pinInputTarget(
+        desktopSize ?? (width: profile.width, height: profile.height),
+        displayMode,
+      );
       final session = await DesktopMedia(screen: display).accept(
         offer,
         width: profile.width,

@@ -58,7 +58,6 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
 
 - (nullable instancetype)initWithPixelWidth:(uint32_t)pixelWidth
                                 pixelHeight:(uint32_t)pixelHeight
-                                      hiDPI:(BOOL)hiDPI
                                       error:(NSError **)error {
   if (pixelWidth < 320 || pixelWidth > 3840 || pixelHeight < 240 ||
       pixelHeight > 2160 || pixelWidth % 2 != 0 || pixelHeight % 2 != 0) {
@@ -92,7 +91,7 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
   descriptor.queue = dispatch_queue_create("dev.punk.virtualDisplay", DISPATCH_QUEUE_SERIAL);
   descriptor.name = @"Punk Stream Hopper";
   descriptor.vendorID = 0x5053;
-  descriptor.productID = 0x6000 + pixelHeight + (hiDPI ? 1 : 0);
+  descriptor.productID = 0x6000 + pixelHeight;
   uint32_t serialNumber = arc4random_uniform(UINT32_MAX - 1) + 1;
   descriptor.serialNum = serialNumber;
   if ([descriptor respondsToSelector:@selector(setSerialNumber:)]) {
@@ -100,7 +99,7 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
   }
   descriptor.maxPixelsWide = pixelWidth;
   descriptor.maxPixelsHigh = pixelHeight;
-  double dpi = hiDPI ? 220.0 : 96.0;
+  const double dpi = 96.0;
   descriptor.sizeInMillimeters = CGSizeMake(pixelWidth * 25.4 / dpi, pixelHeight * 25.4 / dpi);
   descriptor.redPrimary = CGPointMake(0.640, 0.330);
   descriptor.greenPrimary = CGPointMake(0.300, 0.600);
@@ -123,7 +122,8 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
     if (lowerMode) [modes addObject:lowerMode];
   }
   settings.modes = modes;
-  settings.hiDPI = hiDPI ? 1 : 0;
+  // An ultrawide remote desktop needs its full workspace in points.
+  settings.hiDPI = 0;
   if ([settings respondsToSelector:@selector(setRotation:)]) settings.rotation = 0;
   CGVirtualDisplay *display = [[displayType alloc] initWithDescriptor:descriptor];
   if (![display applySettings:settings] || display.displayID == kCGNullDirectDisplay) {

@@ -1,17 +1,46 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punk_macos/punk_macos.dart';
 import 'package:punk_stream_hopper/desktop/desktop_session_controller.dart';
+import 'package:punk_stream_hopper/desktop/lan_desktop_platform.dart';
 import 'package:punk_stream_hopper/desktop/macos_remote_desktop_platform.dart';
 import 'package:punk_stream_hopper/media/desktop_media.dart';
 import 'package:stream_core/stream_core.dart';
 import 'package:stream_lan/stream_lan.dart';
 
 final class _LoopbackHttpOverrides extends HttpOverrides {}
+
+final class _PreparedViewer
+    implements RemoteDesktopPlatform<MediaDesktopClientSession> {
+  _PreparedViewer(this.client);
+
+  final MediaDesktopClientSession client;
+
+  @override
+  String get localName => 'Зритель';
+
+  @override
+  Stream<List<DiscoveredPeer>> get devices => const Stream.empty();
+
+  @override
+  HostGateway? get host => null;
+
+  @override
+  Future<MediaDesktopClientSession> connect(
+    PairingInvitation invitation, {
+    required VoidCallback onClosed,
+    StreamProfile? profile,
+  }) async => client;
+
+  @override
+  Future<void> close() async {}
+}
 
 final class _WebRTCPlatform {
   _WebRTCPlatform(this.messenger);
@@ -48,9 +77,12 @@ final class _WebRTCPlatform {
   Completer<void>? releaseDisposal;
   bool gathersImmediately = false;
   bool failsToAnswer = false;
+  bool failsToSetCodecs = false;
+  List<Map<String, Object>> receiverCodecs = [];
   List<Map<String, Object>> stats = [];
   String localType = 'offer';
   String localSdp = 'v=0\r\na=candidate:test\r\n';
+  void Function(String)? onDataSent;
 
   void install() {
     messenger.setMockMethodCallHandler(_methods, _handle);
@@ -69,11 +101,15 @@ final class _WebRTCPlatform {
 
   Future<Object?> _handle(MethodCall call) async {
     calls.add(call);
+    if (call.method == 'dataChannelSend') {
+      onDataSent?.call((call.arguments as Map)['data'] as String);
+    }
     return switch (call.method) {
       'createPeerConnection' => {'peerConnectionId': 'testPeer'},
       'createVideoRenderer' => {'textureId': 1},
       'createDataChannel' => {'id': 0, 'flutterId': 'testInput'},
       'addTransceiver' => {
+        'transceiverId': 'testReceiverTransceiver',
         'direction': 'recvonly',
         'sender': _sender,
         'receiver': {
@@ -82,6 +118,14 @@ final class _WebRTCPlatform {
           'rtpParameters': _rtpParameters,
         },
       },
+      'getRtpReceiverCapabilities' => {
+        'codecs': receiverCodecs,
+        'headerExtensions': <Object>[],
+        'fecMechanisms': <Object>[],
+      },
+      'setCodecPreferences' when failsToSetCodecs => throw PlatformException(
+        code: 'unsupported',
+      ),
       'getDesktopSources' => {
         'sources': [
           for (final index in [0, 2])
@@ -235,11 +279,11 @@ void main() {
             expect(call.arguments, isNull);
           case 'pinInputTarget':
             expect(call.arguments, {
-              'width': 2560,
+              'width': 3440,
               'height': 1440,
               'primary': false,
             });
-            return {'sourceId': '2', 'width': 2560, 'height': 1440};
+            return {'sourceId': '2', 'width': 3440, 'height': 1440};
           case 'releaseHostingDisplay':
             expect(webRtc.argumentsFor('streamDispose'), hasLength(1));
         }
@@ -263,6 +307,7 @@ void main() {
           'offer',
           profile: (width: 2560, height: 1440, fps: 30),
           displayMode: StreamDisplayMode.extended,
+          desktopSize: (width: 3440, height: 1440),
         ),
         _LoopbackHttpOverrides(),
       );
@@ -395,6 +440,72 @@ void main() {
       await session.close();
     });
 
+    group('Предпочтение видеокодеков в Windows', () {
+      const vp8 = {'mimeType': 'video/VP8', 'clockRate': 90000};
+      const h264Baseline = {
+        'mimeType': 'video/H264',
+        'clockRate': 90000,
+        'sdpFmtpLine': 'packetization-mode=1;profile-level-id=42e01f',
+      };
+      const h264High = {
+        'mimeType': 'video/H264',
+        'clockRate': 90000,
+        'sdpFmtpLine': 'packetization-mode=1;profile-level-id=640c1f',
+      };
+      const rtx = {'mimeType': 'video/rtx', 'clockRate': 90000};
+
+      setUp(() {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        platform.gathersImmediately = true;
+      });
+      tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      test(
+        'Предлагает H.264 первым и сохраняет остальные возможности',
+        () async {
+          platform.receiverCodecs = [vp8, h264Baseline, rtx, h264High];
+          final session = await media.openClient(onClosed: () {});
+          addTearDown(session.close);
+
+          expect(platform.argumentsFor('getRtpReceiverCapabilities'), [
+            {'kind': 'video'},
+          ]);
+          expect(platform.argumentsFor('setCodecPreferences'), [
+            {
+              'peerConnectionId': 'testPeer',
+              'transceiverId': 'testReceiverTransceiver',
+              'codecs': [h264Baseline, h264High, vp8, rtx],
+            },
+          ]);
+          final methods = platform.calls.map((call) => call.method).toList();
+          expect(
+            methods.indexOf('setCodecPreferences'),
+            lessThan(methods.indexOf('createOffer')),
+          );
+        },
+      );
+
+      test('При отсутствии H.264 использует штатный порядок', () async {
+        platform.receiverCodecs = [vp8, rtx];
+        final session = await media.openClient(onClosed: () {});
+        addTearDown(session.close);
+
+        expect(session.offer, contains('a=candidate:'));
+        expect(platform.argumentsFor('setCodecPreferences'), isEmpty);
+      });
+
+      test('Продолжает согласование при отказе нативного API', () async {
+        platform
+          ..receiverCodecs = [vp8, h264Baseline]
+          ..failsToSetCodecs = true;
+        final session = await media.openClient(onClosed: () {});
+        addTearDown(session.close);
+
+        expect(platform.argumentsFor('setCodecPreferences'), hasLength(1));
+        expect(session.offer, contains('a=candidate:'));
+      });
+    });
+
     test('Освобождает ресурсы без локальных кандидатов', () async {
       platform.gathersImmediately = true;
       platform.localSdp = 'v=0\r\n';
@@ -465,6 +576,76 @@ void main() {
         throwsA(isA<TimeoutException>()),
       );
       await session.close();
+    });
+
+    test('Зритель восстанавливает качество при возврате фокуса', () async {
+      platform.gathersImmediately = true;
+      final session = await media.openClient(onClosed: () {});
+      final client = MediaDesktopClientSession(session, (
+        width: 3440,
+        height: 1440,
+      ));
+      final controller = DesktopSessionController(
+        platform: _PreparedViewer(client),
+        fullscreen: (_) async {},
+      );
+      addTearDown(() async {
+        await controller.shutdown();
+        controller.dispose();
+      });
+      await platform.inputEvent({
+        'event': 'dataChannelStateChanged',
+        'id': 0,
+        'state': 'open',
+      });
+      final invite = PairingInvitation.create(
+        address: '127.0.0.1',
+        port: 54321,
+      );
+      const selected = (width: 1920, height: 1080, fps: 30);
+      await controller.connect(invite.code, profile: selected);
+
+      final messages = StreamController<List<dynamic>>();
+      final iterator = StreamIterator(messages.stream);
+      addTearDown(() async {
+        platform.onDataSent = null;
+        await iterator.cancel();
+        await messages.close();
+      });
+      platform.onDataSent = (payload) {
+        final frame = jsonDecode(payload) as List<dynamic>;
+        if (frame.first == 'stream-profile') messages.add(frame);
+      };
+      Future<void> acknowledge(List<dynamic> request) => platform.inputEvent({
+        'event': 'dataChannelReceiveMessage',
+        'id': 0,
+        'type': 'text',
+        'data': jsonEncode(['stream-profile-ack', ...request.skip(1)]),
+      });
+
+      controller.setViewerActive(false);
+      expect(
+        await iterator.moveNext().timeout(const Duration(seconds: 2)),
+        isTrue,
+      );
+      final background = iterator.current;
+      expect(background.last, 15);
+      expect(
+        (background[2] as int) * (background[3] as int),
+        lessThanOrEqualTo(1280 * 720),
+      );
+
+      controller.setViewerActive(true);
+      await acknowledge(background);
+      expect(
+        await iterator.moveNext().timeout(const Duration(seconds: 2)),
+        isTrue,
+      );
+      final restored = iterator.current;
+      final expected = client.encodingProfile(selected);
+      expect(restored.skip(2), [expected.width, expected.height, expected.fps]);
+      expect(controller.requestedStreamProfile, selected);
+      await acknowledge(restored);
     });
 
     test(
@@ -541,6 +722,10 @@ void main() {
 
       final parameters =
           platform.argumentsFor('rtpSenderSetParameters').last as Map;
+      expect(
+        parameters['parameters'],
+        containsPair('degradationPreference', 'maintain-framerate'),
+      );
       final encodings = parameters['parameters']['encodings'] as List;
       expect(encodings.single, containsPair('maxFramerate', 30));
       expect(
@@ -600,6 +785,10 @@ void main() {
         expect(video['mandatory'], containsPair('frameRate', 60.0));
         final sender =
             platform.argumentsFor('rtpSenderSetParameters').single as Map;
+        expect(
+          sender['parameters'],
+          containsPair('degradationPreference', 'maintain-framerate'),
+        );
         final encodings = sender['parameters']['encodings'] as List;
         expect(
           encodings.single,

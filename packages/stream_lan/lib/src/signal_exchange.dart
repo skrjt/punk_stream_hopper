@@ -24,6 +24,7 @@ final class SignalHost {
     String offer,
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    StreamDesktopSize? desktopSize,
   )
   _onOffer;
 
@@ -49,6 +50,13 @@ final class SignalHost {
       StreamDisplayMode? displayMode,
     )?
     onDisplayOffer,
+    Future<String> Function(
+      String offer,
+      StreamProfile? profile,
+      StreamDisplayMode? displayMode,
+      StreamDesktopSize? desktopSize,
+    )?
+    onDesktopOffer,
     LanPairingConfiguration? pairing,
   }) async {
     final server = await HttpServer.bind(bindAddress, 0);
@@ -60,8 +68,11 @@ final class SignalHost {
       final host = SignalHost._(
         server,
         invitation,
-        onDisplayOffer ??
-            (offer, profile, displayMode) {
+        onDesktopOffer ??
+            (offer, profile, displayMode, _) {
+              if (onDisplayOffer != null) {
+                return onDisplayOffer(offer, profile, displayMode);
+              }
               if (displayMode != null) {
                 throw const SignalException(HttpStatus.notImplemented);
               }
@@ -182,10 +193,17 @@ final class SignalHost {
         throw const SignalException(HttpStatus.conflict);
       }
       final profile = _verifiedProfile(fields, nonce, offer);
+      final desktopSize = _verifiedDesktopSize(
+        fields,
+        nonce,
+        offer,
+        displayMode,
+        profile,
+      );
       _invitationState = .negotiating;
       final String answer;
       try {
-        answer = await _onOffer(offer, profile, displayMode);
+        answer = await _onOffer(offer, profile, displayMode, desktopSize);
       } catch (_) {
         _invitationState = .available;
         rethrow;
@@ -235,6 +253,33 @@ final class SignalHost {
     }
     throw const FormatException('Некорректные параметры потока');
   }
+
+  StreamDesktopSize? _verifiedDesktopSize(
+    Map<String, Object?> fields,
+    String nonce,
+    String offer,
+    StreamDisplayMode? displayMode,
+    StreamProfile? profile,
+  ) {
+    if (!fields.containsKey('desktop') && !fields.containsKey('desktopProof')) {
+      return null;
+    }
+    if (fields['desktop'] case [final int width, final int height]) {
+      final size = (width: width, height: height);
+      _validateDesktopSize(size);
+      if (fields['desktopProof'] case final String proof
+          when _invitation.verifies(
+            signature: proof,
+            role: 'desktop',
+            nonce: nonce,
+            description: _desktopDescription(offer, displayMode, profile, size),
+          )) {
+        return size;
+      }
+      throw const SignalException(HttpStatus.forbidden);
+    }
+    throw const FormatException('Некорректный размер рабочего стола');
+  }
 }
 
 enum _InvitationState {
@@ -254,8 +299,10 @@ Future<String> signalOffer(
   String offer, {
   StreamProfile? profile,
   StreamDisplayMode? displayMode,
+  StreamDesktopSize? desktopSize,
 }) async {
   if (profile != null) _validateProfile(profile);
+  if (desktopSize != null) _validateDesktopSize(desktopSize);
   final client = HttpClient();
   client.connectionTimeout = const Duration(seconds: 5);
   client.findProxy = (_) => 'DIRECT';
@@ -266,6 +313,7 @@ Future<String> signalOffer(
       offer,
       profile,
       displayMode,
+      desktopSize,
     ).timeout(const Duration(seconds: 20));
   } finally {
     client.close(force: true);
@@ -312,6 +360,18 @@ void _validateProfile(StreamProfile profile) {
 List<int>? _profileDimensions(StreamProfile? profile) =>
     profile == null ? null : [profile.width, profile.height, profile.fps];
 
+void _validateDesktopSize(StreamDesktopSize size) {
+  final (:width, :height) = size;
+  if (width < 320 ||
+      width > 3840 ||
+      width.isOdd ||
+      height < 240 ||
+      height > 2160 ||
+      height.isOdd) {
+    throw const FormatException('Некорректный размер рабочего стола');
+  }
+}
+
 StreamDisplayMode? _readDisplayMode(Map<String, Object?> fields) =>
     switch (fields['displayMode']) {
       null when !fields.containsKey('displayMode') => null,
@@ -330,12 +390,25 @@ String _offerDescription(
   Object? dimensions,
 ) => mode == null ? offer : jsonEncode([offer, mode.name, dimensions]);
 
+String _desktopDescription(
+  String offer,
+  StreamDisplayMode? mode,
+  StreamProfile? profile,
+  StreamDesktopSize size,
+) => jsonEncode([
+  offer,
+  mode?.name,
+  _profileDimensions(profile),
+  [size.width, size.height],
+]);
+
 Future<String> _exchange(
   HttpClient client,
   PairingInvitation invitation,
   String offer,
   StreamProfile? profile,
   StreamDisplayMode? displayMode,
+  StreamDesktopSize? desktopSize,
 ) async {
   final random = Random.secure();
   final nonce = base64Url
@@ -363,6 +436,19 @@ Future<String> _exchange(
         ),
       },
       if (displayMode != null) 'displayMode': displayMode.name,
+      if (desktopSize != null) ...{
+        'desktop': [desktopSize.width, desktopSize.height],
+        'desktopProof': invitation.sign(
+          role: 'desktop',
+          nonce: nonce,
+          description: _desktopDescription(
+            offer,
+            displayMode,
+            profile,
+            desktopSize,
+          ),
+        ),
+      },
     }),
   );
   final response = await request.close();

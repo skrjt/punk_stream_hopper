@@ -20,4 +20,21 @@ void main() {
     ));
     expect(viewerStreamProfile(width: 0, height: 0), automaticStreamProfile);
   });
+
+  test('Качество видео не привязано к размеру рабочего стола', () {
+    expect(
+      encodingProfileForDesktop(automaticStreamQuality, (
+        width: 3840,
+        height: 2160,
+      )),
+      automaticStreamQuality,
+    );
+    final encoding = encodingProfileForDesktop(
+      (width: 1280, height: 720, fps: 15),
+      (width: 3840, height: 1080),
+    );
+    expect(encoding.width / encoding.height, closeTo(32 / 9, 0.02));
+    expect(encoding.width * encoding.height, lessThanOrEqualTo(1280 * 720));
+    expect(encoding.fps, 15);
+  });
 }

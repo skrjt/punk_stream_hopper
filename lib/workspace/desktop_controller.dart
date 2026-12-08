@@ -4,6 +4,8 @@ import 'package:stream_core/stream_core.dart';
 
 import '../desktop/stream_diagnostics.dart';
 
+enum StreamPresentation { contain, cover }
+
 /// Состояние рабочего пространства, команды сеанса и ввод удалённого стола
 abstract class DesktopController extends ChangeNotifier {
   String get localName;
@@ -17,10 +19,12 @@ abstract class DesktopController extends ChangeNotifier {
   bool isTrustedDiscovered(String address) => false;
   ValueListenable<StreamDiagnostics?>? get streamDiagnostics => null;
   bool get showStreamDiagnostics => true;
+  StreamPresentation get streamPresentation => StreamPresentation.contain;
   StreamProfile? get requestedStreamProfile => null;
 
   void decidePairing(bool approved) {}
   void setShowStreamDiagnostics(bool visible) {}
+  void setStreamPresentation(StreamPresentation presentation) {}
   Future<void> updateStreamProfile(StreamProfile? profile) async {}
 
   /// Пропорции кадра для расчёта области удалённого ввода

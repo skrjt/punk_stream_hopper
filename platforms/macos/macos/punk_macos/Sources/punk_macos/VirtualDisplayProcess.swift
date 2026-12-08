@@ -17,7 +17,7 @@ public enum PunkVirtualDisplayHelper {
     autoreleasepool {
       do {
         let display = try PunkVirtualDisplay(
-          pixelWidth: width, pixelHeight: height, hiDPI: width == 3840)
+          pixelWidth: width, pixelHeight: height)
         if arguments.count == 5, !useAsPrimary(display.displayID) {
           NSLog("Punk virtual display: WindowServer rejected the primary display layout")
           return
@@ -35,7 +35,7 @@ public enum PunkVirtualDisplayHelper {
   }
 
   private static func useAsPrimary(_ display: CGDirectDisplayID) -> Bool {
-    guard let online = onlineDisplayIDs() else { return false }
+    guard let online = onlineDisplayIDs(), online.contains(display) else { return false }
     let physical = online.filter { $0 != display }
     if physical.isEmpty { return CGMainDisplayID() == display }
 

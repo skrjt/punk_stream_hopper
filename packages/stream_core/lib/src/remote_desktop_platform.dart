@@ -5,12 +5,21 @@ import 'pairing_invitation.dart';
 /// Целевые размеры и частота кадров при захвате экрана
 typedef StreamProfile = ({int width, int height, int fps});
 
+/// Размер рабочего стола в физических пикселях, отдельно от видеопотока.
+typedef StreamDesktopSize = ({int width, int height});
+
 /// Какой рабочий стол запрашивает зритель
 enum StreamDisplayMode { primary, extended }
 
 const StreamProfile automaticStreamProfile = (
   width: 3840,
   height: 2160,
+  fps: 60,
+);
+
+const StreamProfile automaticStreamQuality = (
+  width: 2560,
+  height: 1440,
   fps: 60,
 );
 
@@ -38,6 +47,21 @@ StreamProfile viewerStreamProfile({
     width: automaticStreamProfile.width,
     height: automaticStreamProfile.height,
     fps: fps,
+  );
+}
+
+/// Сохраняет пропорции рабочего стола, ограничивая число пикселей в кадре.
+StreamProfile encodingProfileForDesktop(
+  StreamProfile quality,
+  StreamDesktopSize desktop,
+) {
+  final framePixels = quality.width * quality.height;
+  final desktopPixels = desktop.width * desktop.height;
+  final scale = math.min(1.0, math.sqrt(framePixels / desktopPixels));
+  return (
+    width: math.max(2, (desktop.width * scale).floor() & ~1),
+    height: math.max(2, (desktop.height * scale).floor() & ~1),
+    fps: quality.fps,
   );
 }
 

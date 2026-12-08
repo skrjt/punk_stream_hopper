@@ -45,11 +45,11 @@ final class MacOsRemoteDesktopPlatform
 
   @override
   Future<ScreenCaptureSource> pinInputTarget(
-    StreamProfile profile,
+    StreamDesktopSize size,
     StreamDisplayMode displayMode,
   ) => _controls.pinInputTarget(
-    width: profile.width,
-    height: profile.height,
+    width: size.width,
+    height: size.height,
     primary: displayMode == StreamDisplayMode.primary,
   );
 
@@ -70,6 +70,8 @@ final class MacOsRemoteDesktopPlatform
   Future<void> clearInputTarget() => _controls.clearInputTarget();
 
   @override
-  MediaDesktopClientSession createClient(MediaClientSession session) =>
-      MediaDesktopClientSession(session);
+  MediaDesktopClientSession createClient(
+    MediaClientSession session,
+    StreamDesktopSize? desktopSize,
+  ) => MediaDesktopClientSession(session, desktopSize);
 }
