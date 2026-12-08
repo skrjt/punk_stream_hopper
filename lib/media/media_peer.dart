@@ -48,6 +48,7 @@ final class _MediaPeer {
       peer.onConnectionState = null;
       peer.onDataChannel = null;
       peer.onAddStream = null;
+      peer.onSelectedCandidatePairChanged = null;
       _closed.complete(_disposePeer(peer, release));
     }
     return _closed.future;

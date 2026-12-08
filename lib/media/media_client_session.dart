@@ -7,6 +7,8 @@ final class MediaClientSession {
     this._input, {
     required RTCPeerConnection peer,
     required this.offer,
+    required this._tcpOnly,
+    required this._lanAddresses,
     required void Function() onClosed,
   }) {
     _connection = _MediaPeer(
@@ -15,8 +17,22 @@ final class MediaClientSession {
       release: _disposeRenderer,
     );
     _connection.watchInput(_input);
+    if (_lanAddresses != null) {
+      peer.onSelectedCandidatePairChanged = (pair) {
+        _lanPairConfirmed = false;
+        _checkLanPair(
+          _parseIceCandidate(pair.local.candidate ?? '')?.address,
+          _parseIceCandidate(pair.remote.candidate ?? '')?.address,
+        );
+      };
+    }
     _input.onMessage = (message) {
-      if (message.isBinary || _profileUpdate == null) return;
+      if (message.isBinary || !_connection.isOpen) return;
+      if (message.text.startsWith('["$_hostStatsReply"')) {
+        _acceptHostStats(message.text);
+        return;
+      }
+      if (_profileUpdate == null) return;
       final reply = _decodeControl(message.text);
       if (reply is! List ||
           reply.length < 2 ||
@@ -42,11 +58,20 @@ final class MediaClientSession {
   late final _MediaPeer _connection;
   final RTCVideoRenderer _renderer;
   final RTCDataChannel _input;
+  final bool _tcpOnly;
+  final ({String local, String remote})? _lanAddresses;
+  bool _lanPairConfirmed = false;
+  FormatException? _lanPairFailure;
   final _aspectRatio = ValueNotifier<double?>(null);
   final _diagnostics = ValueNotifier<StreamDiagnostics?>(null);
   final _measurements = _MediaDiagnostics();
+  static const _hostStatsTimeout = Duration(seconds: 3);
   Timer? _statsTimer;
   bool _readingStats = false;
+  HostStreamDiagnostics? _hostStats;
+  Stopwatch? _hostStatsRequestAge;
+  int _hostStatsSequence = 0;
+  bool _receivedHostStats = false;
   int _profileSequence = 0;
   Completer<StreamProfile?>? _profileUpdate;
   Future<void>? _videoBinding;
@@ -64,12 +89,23 @@ final class MediaClientSession {
   ValueListenable<StreamDiagnostics?> get streamDiagnostics => _diagnostics;
 
   /// Устанавливает ответ хоста для запуска обмена медиа и вводом
-  Future<void> complete(String answer) {
+  Future<void> complete(String answer) async {
     if (!_connection.isOpen) {
-      return Future.error(StateError('Сеанс просмотра уже закрыт'));
+      throw StateError('Сеанс просмотра уже закрыт');
     }
+    final lanAddress = _lanAddresses?.remote;
+    final sdp = _tcpOnly || lanAddress != null
+        ? _restrictIceCandidates(
+            answer,
+            tcpOnly: _tcpOnly,
+            lanAddress: lanAddress,
+            noCandidates: lanAddress != null
+                ? 'Хост не предложил ICE-кандидаты для LAN-адреса $lanAddress.'
+                : 'Хост не предложил ICE-кандидаты TCP.',
+          )
+        : answer;
     return _connection.peer.setRemoteDescription(
-      RTCSessionDescription(answer, 'answer'),
+      RTCSessionDescription(sdp, 'answer'),
     );
   }
 
@@ -83,7 +119,9 @@ final class MediaClientSession {
     final ready = Completer<void>();
     void update() {
       if (ready.isCompleted) return;
-      if (!_connection.isOpen ||
+      if (_lanPairFailure case final failure?) {
+        ready.completeError(failure);
+      } else if (!_connection.isOpen ||
           _input.state == RTCDataChannelState.RTCDataChannelClosed) {
         ready.completeError(
           StateError('Соединение закрыто до получения первого кадра'),
@@ -102,6 +140,7 @@ final class MediaClientSession {
     update();
     try {
       await ready.future.timeout(timeout);
+      if (_lanAddresses != null) await _confirmLanPair();
       _statsTimer ??= Timer.periodic(
         const Duration(milliseconds: 1500),
         (_) => unawaited(_pollStats()),
@@ -150,26 +189,141 @@ final class MediaClientSession {
   }
 
   Future<void> _pollStats() async {
-    if (!_connection.isOpen || _readingStats) return;
+    if (!_connection.isOpen) return;
+    if (_lanAddresses == null || _lanPairConfirmed) _requestHostStats();
+    if (_readingStats) return;
     _readingStats = true;
     try {
       final reports = await _connection.peer.getStats();
+      if (_connection.isOpen && _lanAddresses != null) {
+        _checkReportedLanPair(reports);
+        if (!_lanPairConfirmed && _connection.isOpen) {
+          _connection.connectionLost();
+        }
+      }
       if (_connection.isOpen) {
-        _diagnostics.value = _measurements.read(reports, _renderer.value);
+        _diagnostics.value = _measurements.read(
+          reports,
+          _renderer.value,
+          _hostStats,
+        );
       }
     } catch (_) {
       // Некоторые сборки WebRTC не предоставляют статистику для всех дорожек.
       if (_connection.isOpen) {
-        _diagnostics.value = _measurements.read(const [], _renderer.value);
+        if (_lanAddresses != null && !_lanPairConfirmed) {
+          _connection.connectionLost();
+          return;
+        }
+        _diagnostics.value = _measurements.read(
+          const [],
+          _renderer.value,
+          _hostStats,
+        );
       }
     } finally {
       _readingStats = false;
     }
   }
 
+  Future<void> _confirmLanPair() async {
+    if (!_lanPairConfirmed && _lanPairFailure == null) {
+      try {
+        final reports = await _connection.peer.getStats().timeout(
+          const Duration(seconds: 2),
+        );
+        _checkReportedLanPair(reports);
+      } catch (_) {
+        // Без отчёта используем только подтверждение от события ICE.
+      }
+    }
+    if (_lanPairFailure case final failure?) throw failure;
+    if (!_lanPairConfirmed || !_connection.isOpen) {
+      throw const FormatException(
+        'Не удалось подтвердить соединение между выбранными LAN-адресами.',
+      );
+    }
+  }
+
+  void _checkReportedLanPair(List<StatsReport> reports) {
+    final candidate = _selectedCandidatePair(reports, null);
+    if (candidate == null) return;
+    String? address(StatsReport? report) {
+      final value = report?.values['address'] ?? report?.values['ip'];
+      return value is String && value.isNotEmpty ? value : null;
+    }
+
+    _checkLanPair(
+      address(_pairCandidate(reports, candidate, local: true)),
+      address(_pairCandidate(reports, candidate, local: false)),
+    );
+  }
+
+  void _checkLanPair(String? local, String? remote) {
+    final expected = _lanAddresses!;
+    if ((local != null && local != expected.local) ||
+        (remote != null && remote != expected.remote)) {
+      _lanPairFailure = const FormatException(
+        'WebRTC выбрал другой маршрут вместо указанных LAN-адресов.',
+      );
+      _connection.connectionLost();
+    } else if (local == expected.local && remote == expected.remote) {
+      _lanPairConfirmed = true;
+    }
+  }
+
+  void _requestHostStats() {
+    final pending = _hostStatsRequestAge;
+    if (pending != null && pending.elapsed < _hostStatsTimeout) return;
+    if (pending != null) _hostStats = null;
+    _hostStatsRequestAge = null;
+    // У старых хостов нет ответа на эту команду.
+    if ((!_receivedHostStats && _hostStatsSequence >= 3) ||
+        _input.state != RTCDataChannelState.RTCDataChannelOpen ||
+        (_input.bufferedAmount ?? 0) >= 4096) {
+      return;
+    }
+    final request = jsonEncode([_hostStatsRequest, ++_hostStatsSequence]);
+    _hostStatsRequestAge = Stopwatch()..start();
+    unawaited(
+      _input.send(RTCDataChannelMessage(request)).catchError((Object _) {}),
+    );
+  }
+
+  void _acceptHostStats(String payload) {
+    final pending = _hostStatsRequestAge;
+    if (pending == null || pending.elapsed >= _hostStatsTimeout) return;
+    if (_decodeControl(payload, maxLength: _hostStatsReplyLimit)
+        case [
+          _hostStatsReply,
+          final int id,
+          final captureFps,
+          final encodedFps,
+          final averageEncodeMs,
+          final outgoingMbps,
+          final qualityLimitation,
+          final encoder,
+          final powerEfficient,
+        ]
+        when id == _hostStatsSequence) {
+      _hostStatsRequestAge = null;
+      _receivedHostStats = true;
+      _hostStats = (
+        captureFps: _stat(captureFps),
+        encodedFps: _stat(encodedFps),
+        averageEncodeMs: _stat(averageEncodeMs),
+        availableOutgoingMbps: _stat(outgoingMbps),
+        qualityLimitationReason: _qualityLimitation(qualityLimitation),
+        encoderImplementation: _encoderName(encoder),
+        powerEfficientEncoder: _statsBool(powerEfficient),
+      );
+    }
+  }
+
   /// Отправляет событие в надёжный упорядоченный канал после его открытия
   void sendInput(String payload) {
     if (!_connection.isOpen ||
+        (_lanAddresses != null && !_lanPairConfirmed) ||
         _input.state != RTCDataChannelState.RTCDataChannelOpen) {
       return;
     }

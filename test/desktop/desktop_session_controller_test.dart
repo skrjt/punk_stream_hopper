@@ -67,6 +67,8 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
   bool requestedPairing = false;
   bool attemptedDirectConnection = false;
   StreamDisplayMode? requestedDisplayMode;
+  bool requestedTcpOnly = false;
+  bool requestedLanOnly = false;
 
   @override
   Future<MediaDesktopClientSession> connectInvited(
@@ -75,9 +77,13 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
     required VoidCallback onClosed,
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
   }) async {
     requestedPairing = true;
     requestedDisplayMode = displayMode;
+    requestedTcpOnly = tcpOnly;
+    requestedLanOnly = lanOnly;
     throw const LanPairingException(HttpStatus.notFound);
   }
 
@@ -87,6 +93,8 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
     required VoidCallback onClosed,
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
   }) async {
     attemptedDirectConnection = true;
     throw StateError('Прямое подключение запрещено');
@@ -125,6 +133,13 @@ void main() {
       expect(controller.statusMessage, isNotNull);
     });
 
+    test('Не подключается через платформу без поддержки TCP-режима', () async {
+      await controller.connect(invitation, tcpOnly: true);
+
+      expect(platform.entered.isCompleted, isFalse);
+      expect(controller.statusMessage, contains('TCP-режим недоступен'));
+    });
+
     test(
       'Подключение по приглашению просит обновить хост при ответе 404',
       () async {
@@ -141,11 +156,15 @@ void main() {
         await client.connect(
           invitation,
           displayMode: StreamDisplayMode.extended,
+          tcpOnly: true,
+          lanOnly: true,
           confirm: (_) async => true,
         );
 
         expect(legacy.requestedPairing, isTrue);
         expect(legacy.requestedDisplayMode, StreamDisplayMode.extended);
+        expect(legacy.requestedTcpOnly, isTrue);
+        expect(legacy.requestedLanOnly, isTrue);
         expect(legacy.attemptedDirectConnection, isFalse);
         expect(client.isConnected, isFalse);
         expect(

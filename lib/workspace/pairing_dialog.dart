@@ -43,6 +43,8 @@ class _PairingDialogState extends State<PairingDialog> {
   Completer<bool>? _confirmation;
   String? _errorMessage;
   _DisplayChoice _display = _DisplayChoice.automatic;
+  bool _tcpOnly = false;
+  bool _lanOnly = false;
   StreamProfile? _profile;
 
   bool get _trusted {
@@ -203,6 +205,32 @@ class _PairingDialogState extends State<PairingDialog> {
           enabled: !_isConnecting,
           onChanged: (profile) => _profile = profile,
         ),
+        const SizedBox(height: 14),
+        DropdownButtonFormField<bool>(
+          initialValue: _tcpOnly,
+          decoration: const InputDecoration(labelText: 'Транспорт'),
+          isExpanded: true,
+          items: const [
+            DropdownMenuItem(value: false, child: Text('Авто')),
+            DropdownMenuItem(value: true, child: Text('TCP (эксперимент)')),
+          ],
+          onChanged: _isConnecting
+              ? null
+              : (tcpOnly) {
+                  if (tcpOnly != null) setState(() => _tcpOnly = tcpOnly);
+                },
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Только локальный маршрут'),
+          subtitle: const Text(
+            'Исключает VPN-адреса при выборе маршрута WebRTC.',
+          ),
+          value: _lanOnly,
+          onChanged: _isConnecting
+              ? null
+              : (enabled) => setState(() => _lanOnly = enabled ?? false),
+        ),
         if (_errorMessage case final message?) ...[
           const SizedBox(height: 12),
           WorkspaceMessage(message: message),
@@ -241,6 +269,8 @@ class _PairingDialogState extends State<PairingDialog> {
           _applyAddress(invitation),
           profile: _profile,
           displayMode: _display.mode,
+          tcpOnly: _tcpOnly,
+          lanOnly: _lanOnly,
           confirm: _confirmPairing,
         );
       } else {
@@ -248,6 +278,8 @@ class _PairingDialogState extends State<PairingDialog> {
           widget.device!.address,
           profile: _profile,
           displayMode: _display.mode,
+          tcpOnly: _tcpOnly,
+          lanOnly: _lanOnly,
           confirm: _confirmPairing,
         );
       }

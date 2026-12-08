@@ -457,6 +457,293 @@ void main() {
       await session.close();
     });
 
+    group('ICE по TCP', () {
+      const udp = 'a=candidate:tcp 1 UDP 2122260223 192.168.0.2 53729 typ host';
+      const tcp =
+          'a=candidate:2 1 TcP 1518280447 192.168.0.2 9 typ host tcptype active';
+      const mediaLine = 'm=video 53729 UDP/TLS/RTP/SAVPF 96';
+      const mixed = 'v=0\r\n$mediaLine\r\n$udp\r\n$tcp\r\na=end-of-candidates';
+      const filtered = 'v=0\r\n$mediaLine\r\n$tcp\r\na=end-of-candidates';
+      const onlyUdp = 'v=0\n$udp';
+      const onlyTcp = 'v=0\n$tcp';
+
+      setUp(() {
+        platform.gathersImmediately = true;
+        platform.localSdp = mixed;
+      });
+
+      test(
+        'В эксперименте фильтрует оффер и входящий ответ по протоколу',
+        () async {
+          final session = await media.openClient(
+            onClosed: () {},
+            tcpOnly: true,
+          );
+          addTearDown(session.close);
+          expect(session.offer, filtered);
+
+          await session.complete('v=0\n$udp\n$tcp');
+          expect(platform.argumentsFor('setRemoteDescription'), [
+            containsPair('description', {'type': 'answer', 'sdp': onlyTcp}),
+          ]);
+        },
+      );
+
+      test('По умолчанию сохраняет UDP и TCP в исходном SDP', () async {
+        final session = await media.openClient(onClosed: () {});
+        addTearDown(session.close);
+        expect(session.offer, mixed);
+
+        await session.complete(mixed);
+        expect(platform.argumentsFor('setRemoteDescription'), [
+          containsPair('description', {'type': 'answer', 'sdp': mixed}),
+        ]);
+      });
+
+      for (final (offer, answer) in [(onlyTcp, filtered), (mixed, mixed)]) {
+        test(
+          offer == onlyTcp ? 'Хост исключает UDP' : 'Хост сохраняет UDP',
+          () async {
+            platform.localType = 'answer';
+            final session = await media.accept(
+              offer,
+              width: 1920,
+              height: 1080,
+              fps: 60,
+              onInput: (_) {},
+              onClosed: () {},
+            );
+            addTearDown(session.close);
+            expect(session.answer, answer);
+            expect(platform.argumentsFor('setRemoteDescription'), [
+              containsPair('description', {'type': 'offer', 'sdp': offer}),
+            ]);
+          },
+        );
+      }
+
+      test('Сообщает об отсутствии локальных кандидатов TCP', () async {
+        platform.localSdp = onlyUdp;
+        await expectLater(
+          media.openClient(onClosed: () {}, tcpOnly: true),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('TCP'),
+            ),
+          ),
+        );
+        expect(platform.argumentsFor('peerConnectionClose'), hasLength(1));
+        expect(platform.argumentsFor('videoRendererDispose'), hasLength(1));
+      });
+
+      test('Не передаёт ответ без TCP в нативный WebRTC', () async {
+        final session = await media.openClient(onClosed: () {}, tcpOnly: true);
+        addTearDown(session.close);
+        await expectLater(
+          session.complete(onlyUdp),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('TCP'),
+            ),
+          ),
+        );
+        expect(platform.argumentsFor('setRemoteDescription'), isEmpty);
+      });
+    });
+
+    group('ICE с закреплёнными LAN-адресами', () {
+      const local = '192.168.0.2';
+      const remote = '192.168.0.3';
+      const localUdp = 'a=candidate:1 1 UDP 2122260223 $local 53729 typ host';
+      const localTcp =
+          'a=candidate:2 1 TCP 1518280447 $local 9 typ host tcptype active';
+      const remoteUdp = 'a=candidate:3 1 UDP 2122260223 $remote 53730 typ host';
+      const remoteTcp =
+          'a=candidate:4 1 TCP 1518280447 $remote 9 typ host tcptype active';
+      const otherUdp =
+          'a=candidate:5 1 UDP 2122260223 192.168.0.20 53731 typ host';
+      const vpnTcp =
+          'a=candidate:6 1 TCP 1518280447 10.0.0.8 9 typ host tcptype active';
+      const relatedUdp =
+          'a=candidate:7 1 UDP 2122260223 10.0.0.8 53731 typ srflx raddr $local rport 53729';
+
+      setUp(() {
+        platform.gathersImmediately = true;
+        platform.localSdp =
+            'v=0\r\n$otherUdp\r\n$localUdp\r\n$vpnTcp\r\n'
+            '$relatedUdp\r\n$localTcp\r\na=end-of-candidates';
+      });
+
+      Future<MediaClientSession> open({
+        bool tcpOnly = false,
+        VoidCallback? onClosed,
+      }) => media.openClient(
+        onClosed: onClosed ?? () {},
+        tcpOnly: tcpOnly,
+        localLanAddress: local,
+        remoteLanAddress: remote,
+      );
+
+      for (final tcpOnly in [false, true]) {
+        test(
+          tcpOnly
+              ? 'LAN и TCP применяются одновременно'
+              : 'LAN сохраняет UDP и TCP',
+          () async {
+            final session = await open(tcpOnly: tcpOnly);
+            addTearDown(session.close);
+            expect(
+              session.offer,
+              tcpOnly
+                  ? 'v=0\r\n$localTcp\r\na=end-of-candidates'
+                  : 'v=0\r\n$localUdp\r\n$localTcp\r\na=end-of-candidates',
+            );
+
+            await session.complete('v=0\n$vpnTcp\n$remoteTcp\n$remoteUdp');
+            expect(platform.argumentsFor('setRemoteDescription'), [
+              containsPair('description', {
+                'type': 'answer',
+                'sdp': tcpOnly
+                    ? 'v=0\n$remoteTcp\n'
+                    : 'v=0\n$remoteTcp\n$remoteUdp',
+              }),
+            ]);
+          },
+        );
+      }
+
+      test('Для закрепления нужны два адреса', () async {
+        await expectLater(
+          media.openClient(onClosed: () {}, localLanAddress: local),
+          throwsArgumentError,
+        );
+        expect(platform.argumentsFor('createPeerConnection'), isEmpty);
+      });
+
+      test(
+        'Не подставляет другие адреса при отсутствии точного кандидата',
+        () async {
+          final session = await open();
+          addTearDown(session.close);
+          await expectLater(
+            session.complete('v=0\n$vpnTcp\n$otherUdp'),
+            throwsA(
+              isA<FormatException>().having(
+                (error) => error.message,
+                'message',
+                contains(remote),
+              ),
+            ),
+          );
+          expect(platform.argumentsFor('setRemoteDescription'), isEmpty);
+        },
+      );
+
+      test(
+        'Не подставляет другой локальный адрес при создании оффера',
+        () async {
+          platform.localSdp = 'v=0\n$vpnTcp\n$otherUdp';
+          await expectLater(
+            open(),
+            throwsA(
+              isA<FormatException>().having(
+                (error) => error.message,
+                'message',
+                contains(local),
+              ),
+            ),
+          );
+          expect(platform.argumentsFor('peerConnectionClose'), hasLength(1));
+        },
+      );
+
+      Future<void> reportSelectedPair(
+        String localCandidate,
+        String remoteCandidate,
+      ) => platform.peerEvent({
+        'event': 'onSelectedCandidatePairChanged',
+        'local': {'candidate': localCandidate.substring(2)},
+        'remote': {'candidate': remoteCandidate.substring(2)},
+      });
+
+      Future<void> showFirstFrame() async {
+        await platform.videoStreamAdded();
+        await platform.videoSizeChanged(1920, 1080);
+        await platform.inputEvent({
+          'event': 'dataChannelStateChanged',
+          'id': 0,
+          'state': 'open',
+        });
+      }
+
+      test(
+        'Подтверждает точную пару и закрывает сеанс, если ICE сменит маршрут',
+        () async {
+          final closed = Completer<void>();
+          final session = await open(onClosed: closed.complete);
+          addTearDown(session.close);
+          await session.complete('v=0\n$remoteUdp');
+          await reportSelectedPair(localUdp, remoteUdp);
+          await showFirstFrame();
+          await session.waitUntilReady();
+
+          await reportSelectedPair(localUdp, otherUdp);
+          await closed.future.timeout(const Duration(seconds: 1));
+          await session.close();
+          expect(platform.argumentsFor('peerConnectionClose'), hasLength(1));
+        },
+      );
+
+      test(
+        'Проверяет адрес выбранной пары по статистике при отсутствии события',
+        () async {
+          platform.stats = [
+            {
+              'id': 'local',
+              'type': 'local-candidate',
+              'timestamp': 1000000,
+              'values': {'address': local, 'protocol': 'udp'},
+            },
+            {
+              'id': 'remote',
+              'type': 'remote-candidate',
+              'timestamp': 1000000,
+              'values': {'address': '10.0.0.8', 'protocol': 'udp'},
+            },
+            {
+              'id': 'route',
+              'type': 'candidate-pair',
+              'timestamp': 1000000,
+              'values': {
+                'state': 'succeeded',
+                'nominated': true,
+                'localCandidateId': 'local',
+                'remoteCandidateId': 'remote',
+              },
+            },
+          ];
+          final session = await open();
+          addTearDown(session.close);
+          await session.complete('v=0\n$remoteUdp');
+          await showFirstFrame();
+          await expectLater(
+            session.waitUntilReady(),
+            throwsA(
+              isA<FormatException>().having(
+                (error) => error.message,
+                'message',
+                contains('LAN'),
+              ),
+            ),
+          );
+        },
+      );
+    });
+
     group('Предпочтение видеокодеков в Windows', () {
       const vp8 = {'mimeType': 'video/VP8', 'clockRate': 90000};
       const h264Baseline = {
@@ -700,7 +987,23 @@ void main() {
             'id': 'route',
             'type': 'candidate-pair',
             'timestamp': 1000000,
-            'values': {'currentRoundTripTime': 0.04},
+            'values': {
+              'currentRoundTripTime': 0.04,
+              'localCandidateId': 'local',
+              'remoteCandidateId': 'remote',
+            },
+          },
+          {
+            'id': 'local',
+            'type': 'local-candidate',
+            'timestamp': 1000000,
+            'values': {'protocol': 'udp'},
+          },
+          {
+            'id': 'remote',
+            'type': 'remote-candidate',
+            'timestamp': 1000000,
+            'values': {'protocol': 'UDP'},
           },
         ];
         final session = await media.openClient(onClosed: () {});
@@ -722,8 +1025,10 @@ void main() {
         );
         expect(measured.jitterMs, 35);
         expect(measured.roundTripMs, 40);
+        expect(measured.candidateProtocol, 'UDP');
         expect(measured.codec, 'H.264');
         expect(measured.jitterBufferMs, isNull);
+        expect(measured.host, isNull);
 
         final updated = Completer<void>();
         session.streamDiagnostics.addListener(() {
@@ -748,6 +1053,250 @@ void main() {
           closeTo(30, 0.01),
         );
         expect(session.streamDiagnostics.value!.droppedFrames, 3);
+      },
+    );
+
+    test('Показывает TCP по кандидату выбранной ICE-пары', () async {
+      platform.gathersImmediately = true;
+      platform.stats = [
+        {
+          'id': 'unselected',
+          'type': 'local-candidate',
+          'timestamp': 1000000,
+          'values': {'protocol': 'udp'},
+        },
+        {
+          'id': 'selected',
+          'type': 'remote-candidate',
+          'timestamp': 1000000,
+          'values': {'protocol': 'tcp'},
+        },
+        {
+          'id': 'route',
+          'type': 'candidate-pair',
+          'timestamp': 1000000,
+          'values': {
+            'nominated': true,
+            'state': 'succeeded',
+            'remoteCandidateId': 'selected',
+          },
+        },
+      ];
+      final session = await media.openClient(onClosed: () {});
+      addTearDown(session.close);
+      await platform.videoStreamAdded();
+      await platform.videoSizeChanged(1920, 1080);
+      await platform.inputEvent({
+        'event': 'dataChannelStateChanged',
+        'id': 0,
+        'state': 'open',
+      });
+      await session.waitUntilReady();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(session.streamDiagnostics.value?.candidateProtocol, 'TCP');
+    });
+
+    test(
+      'Зритель принимает статистику только в ответ на свой запрос',
+      () async {
+        platform.gathersImmediately = true;
+        final requested = Completer<int>();
+        platform.onDataSent = (payload) {
+          if (jsonDecode(payload) case ['host-stats', final int id]
+              when !requested.isCompleted) {
+            requested.complete(id);
+          }
+        };
+        final session = await media.openClient(onClosed: () {});
+        addTearDown(session.close);
+        await platform.videoStreamAdded();
+        await platform.videoSizeChanged(2560, 1440);
+        await platform.inputEvent({
+          'event': 'dataChannelStateChanged',
+          'id': 0,
+          'state': 'open',
+        });
+        await session.waitUntilReady();
+        final id = await requested.future;
+
+        Future<void> reply(List<Object?> values) => platform.inputEvent({
+          'event': 'dataChannelReceiveMessage',
+          'id': 0,
+          'type': 'text',
+          'data': jsonEncode(values),
+        });
+        await reply([
+          'host-stats-reply',
+          id + 1,
+          60,
+          50,
+          4.5,
+          12.5,
+          'cpu',
+          'VideoToolbox',
+          true,
+        ]);
+        await reply([
+          'host-stats-reply',
+          id,
+          60,
+          50,
+          4.5,
+          12.5,
+          'cpu',
+          'x' * 256,
+          true,
+        ]);
+        expect(session.streamDiagnostics.value?.host, isNull);
+
+        final updated = Completer<void>();
+        session.streamDiagnostics.addListener(() {
+          if (session.streamDiagnostics.value?.host != null &&
+              !updated.isCompleted) {
+            updated.complete();
+          }
+        });
+        await reply([
+          'host-stats-reply',
+          id,
+          60,
+          50,
+          4.5,
+          12.5,
+          'cpu',
+          'VideoToolbox',
+          true,
+        ]);
+        await updated.future.timeout(const Duration(seconds: 4));
+        expect(session.streamDiagnostics.value!.host, (
+          captureFps: 60.0,
+          encodedFps: 50.0,
+          averageEncodeMs: 4.5,
+          availableOutgoingMbps: 12.5,
+          qualityLimitationReason: 'cpu',
+          encoderImplementation: 'VideoToolbox',
+          powerEfficientEncoder: true,
+        ));
+      },
+    );
+
+    test(
+      'Хост возвращает статистику видео и выбранного исходящего маршрута',
+      () async {
+        platform.gathersImmediately = true;
+        platform.localType = 'answer';
+        platform.stats = [
+          {
+            'id': 'video',
+            'type': 'outbound-rtp',
+            'timestamp': 1000000,
+            'values': {
+              'kind': 'video',
+              'framesPerSecond': 54,
+              'framesEncoded': 100,
+              'totalEncodeTime': 0.4,
+              'mediaSourceId': 'screen',
+              'transportId': 'video-transport',
+              'qualityLimitationReason': 'bandwidth',
+              'encoderImplementation': 'VideoToolbox',
+              'powerEfficientEncoder': true,
+            },
+          },
+          {
+            'id': 'screen',
+            'type': 'media-source',
+            'timestamp': 1000000,
+            'values': {'kind': 'video', 'framesPerSecond': 60},
+          },
+          {
+            'id': 'other-transport',
+            'type': 'transport',
+            'timestamp': 1000000,
+            'values': {'selectedCandidatePairId': 'other-route'},
+          },
+          {
+            'id': 'video-transport',
+            'type': 'transport',
+            'timestamp': 1000000,
+            'values': {'selectedCandidatePairId': 'video-route'},
+          },
+          {
+            'id': 'video-route',
+            'type': 'candidate-pair',
+            'timestamp': 1000000,
+            'values': {'availableOutgoingBitrate': 12500000},
+          },
+        ];
+        final session = await media.accept(
+          'offer',
+          width: 2560,
+          height: 1440,
+          fps: 60,
+          onInput: (_) =>
+              fail('Диагностика не должна попадать в управление ПК'),
+          onClosed: () {},
+        );
+        addTearDown(session.close);
+        await platform.peerEvent({
+          'event': 'didOpenDataChannel',
+          'id': 0,
+          'label': 'input',
+          'flutterId': 'testInput',
+        });
+        Future<void> request(int id) => platform.inputEvent({
+          'event': 'dataChannelReceiveMessage',
+          'id': 0,
+          'type': 'text',
+          'data': jsonEncode(['host-stats', id]),
+        });
+        List<Object?> lastReply() {
+          final arguments =
+              platform.argumentsFor('dataChannelSend').last as Map;
+          return jsonDecode(arguments['data'] as String) as List<Object?>;
+        }
+
+        await request(1);
+        await Future<void>.delayed(Duration.zero);
+        expect(lastReply(), [
+          'host-stats-reply',
+          1,
+          60,
+          54,
+          null,
+          12.5,
+          'bandwidth',
+          'VideoToolbox',
+          true,
+        ]);
+
+        await request(2);
+        expect(platform.argumentsFor('getStats'), hasLength(1));
+        platform.stats[0] = {
+          ...platform.stats[0],
+          'timestamp': 2000000,
+          'values': {
+            ...platform.stats[0]['values'] as Map<String, Object>,
+            'framesPerSecond': null,
+            'framesEncoded': 150,
+            'totalEncodeTime': 0.65,
+            'qualityLimitationReason': 'cpu',
+          },
+        };
+        await Future<void>.delayed(const Duration(milliseconds: 1050));
+        await request(3);
+        await Future<void>.delayed(Duration.zero);
+        expect(lastReply(), [
+          'host-stats-reply',
+          3,
+          60,
+          50,
+          5,
+          12.5,
+          'cpu',
+          'VideoToolbox',
+          true,
+        ]);
       },
     );
 

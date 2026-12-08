@@ -21,7 +21,12 @@ final class MediaHostSession {
       channel.onMessage = (message) {
         if (_connection.isOpen && !message.isBinary) {
           final payload = message.text;
-          if (payload.startsWith('["stream-profile"')) {
+          if (payload.startsWith('["$_hostStatsRequest"')) {
+            if (_decodeControl(payload) case [_hostStatsRequest, final int id]
+                when id > 0) {
+              unawaited(_sendStats(channel, id));
+            }
+          } else if (payload.startsWith('["$_tuneProfile"')) {
             if (_decodeControl(payload)
                 case [
                   _tuneProfile,
@@ -51,14 +56,55 @@ final class MediaHostSession {
   }
 
   final _MediaPeer _connection;
+  final _measurements = _HostMediaDiagnostics();
+  final _statsRateLimit = Stopwatch();
   RTCDataChannel? _input;
   bool _isTuning = false;
+  bool _readingStats = false;
 
   /// Ответ WebRTC с локальными ICE-кандидатами для канала согласования
   final String answer;
 
   /// Останавливает захват и освобождает соединение
   Future<void> close() => _connection.close();
+
+  Future<void> _sendStats(RTCDataChannel channel, int id) async {
+    if (_readingStats ||
+        (_statsRateLimit.isRunning &&
+            _statsRateLimit.elapsed < const Duration(seconds: 1))) {
+      return;
+    }
+    _readingStats = true;
+    _statsRateLimit
+      ..reset()
+      ..start();
+    try {
+      final reports = await _connection.peer.getStats();
+      if (!_connection.isOpen ||
+          channel.state != RTCDataChannelState.RTCDataChannelOpen) {
+        return;
+      }
+      final host = _measurements.read(reports);
+      final payload = jsonEncode([
+        _hostStatsReply,
+        id,
+        host.captureFps,
+        host.encodedFps,
+        host.averageEncodeMs,
+        host.availableOutgoingMbps,
+        host.qualityLimitationReason,
+        host.encoderImplementation,
+        host.powerEfficientEncoder,
+      ]);
+      if (payload.length <= _hostStatsReplyLimit) {
+        await channel.send(RTCDataChannelMessage(payload));
+      }
+    } catch (_) {
+      // При недоступной статистике видео и управление продолжают работать.
+    } finally {
+      _readingStats = false;
+    }
+  }
 
   Future<void> _applyTuning(
     RTCDataChannel channel,

@@ -28,6 +28,8 @@ class _StreamSettingsDialog extends StatefulWidget {
 class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
   late StreamProfile? _profile = widget.controller.requestedStreamProfile;
   late bool _showDiagnostics = widget.controller.showStreamDiagnostics;
+  late bool _reduceQualityWhenUnfocused =
+      widget.controller.reduceQualityWhenUnfocused;
   bool _isApplying = false;
   String? _error;
 
@@ -47,6 +49,15 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
               initialProfile: _profile,
               enabled: !_isApplying,
               onChanged: (profile) => setState(() => _profile = profile),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Снижать качество вне фокуса'),
+              value: _reduceQualityWhenUnfocused,
+              onChanged: _isApplying
+                  ? null
+                  : (enabled) =>
+                        setState(() => _reduceQualityWhenUnfocused = enabled),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -85,6 +96,7 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
       }
       if (!mounted) return;
       controller.setShowStreamDiagnostics(_showDiagnostics);
+      controller.setReduceQualityWhenUnfocused(_reduceQualityWhenUnfocused);
       Navigator.of(context).pop();
     } catch (error) {
       if (!mounted) return;

@@ -24,6 +24,10 @@ class _FullscreenDesktop extends DesktopController {
   @override
   bool showStreamDiagnostics = true;
   @override
+  bool reduceQualityWhenUnfocused = true;
+  @override
+  bool backgroundQualityRequested = true;
+  @override
   StreamProfile? requestedStreamProfile;
 
   final buttons = <(int, bool, double, double)>[];
@@ -36,6 +40,12 @@ class _FullscreenDesktop extends DesktopController {
   @override
   void setShowStreamDiagnostics(bool visible) {
     showStreamDiagnostics = visible;
+    notifyListeners();
+  }
+
+  @override
+  void setReduceQualityWhenUnfocused(bool enabled) {
+    reduceQualityWhenUnfocused = enabled;
     notifyListeners();
   }
 
@@ -136,6 +146,16 @@ void main() {
       packetLossPercent: null,
       roundTripMs: null,
       stalled: false,
+      candidateProtocol: 'TCP',
+      host: (
+        captureFps: 60,
+        encodedFps: 54,
+        averageEncodeMs: 9.4,
+        availableOutgoingMbps: 11.2,
+        qualityLimitationReason: 'bandwidth',
+        encoderImplementation: 'VideoToolbox',
+        powerEfficientEncoder: null,
+      ),
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -158,9 +178,24 @@ void main() {
       '3840 × 2160 · 57 FPS · 12,5 Мбит/с · H.264',
     );
     expect(measurements, findsOneWidget);
-    expect(find.text('Джиттер 34,0 мс'), findsOneWidget);
+    expect(find.text('TCP · Джиттер 34,0 мс'), findsOneWidget);
     expect(find.text('Высокий джиттер'), findsOneWidget);
-    expect(find.text('Буфер 26,0 мс · Пропущено кадров: 4'), findsOneWidget);
+    expect(
+      find.text(
+        'Фоновый режим · до 15 FPS · Буфер 26,0 мс · Пропущено кадров: 4',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Захват 60 FPS · Кодирование 54 FPS · 9,4 мс/кадр · VideoToolbox',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Оценка канала 11,2 Мбит/с · Поток ограничен сетью'),
+      findsOneWidget,
+    );
     final texture = tester.getRect(
       find.byKey(const ValueKey('fullscreen-texture')),
     );
@@ -176,6 +211,7 @@ void main() {
     await tester.tap(find.text('1440p').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Показывать статистику стрима'));
+    await tester.tap(find.text('Снижать качество вне фокуса'));
     await tester.tap(find.text('Применить'));
     await tester.pumpAndSettle();
 
@@ -185,6 +221,7 @@ void main() {
       fps: 60,
     ));
     expect(controller.showStreamDiagnostics, isFalse);
+    expect(controller.reduceQualityWhenUnfocused, isFalse);
     expect(find.text('Настройки стрима'), findsNothing);
     expect(measurements, findsNothing);
   });

@@ -124,7 +124,12 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     required void Function() onClosed,
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
   }) async {
+    final lanSource = lanOnly
+        ? await _localRouteAddress(invitation.endpoint)
+        : null;
     final desktopSize = _viewerDesktopSize();
     final encoding = desktopSize == null
         ? profile
@@ -132,7 +137,12 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
             profile ?? automaticStreamQuality,
             desktopSize,
           );
-    final session = await const DesktopMedia().openClient(onClosed: onClosed);
+    final session = await const DesktopMedia().openClient(
+      onClosed: onClosed,
+      tcpOnly: tcpOnly,
+      localLanAddress: lanSource,
+      remoteLanAddress: lanOnly ? invitation.endpoint.host : null,
+    );
     try {
       final answer = await signalOffer(
         invitation,
@@ -150,6 +160,27 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     }
   }
 
+  Future<String> _localRouteAddress(Uri endpoint) async {
+    final socket = await Socket.connect(
+      InternetAddress(endpoint.host),
+      endpoint.port,
+      timeout: const Duration(seconds: 5),
+    );
+    final InternetAddress source;
+    try {
+      source = socket.address;
+    } finally {
+      socket.destroy();
+    }
+    if (!await isDirectLanSource(source)) {
+      throw const FormatException(
+        'Система не выбрала локальный интерфейс. Проверьте LAN-адрес хоста '
+        'и разрешите доступ к локальной сети в настройках VPN.',
+      );
+    }
+    return source.address;
+  }
+
   StreamDesktopSize? _viewerDesktopSize() {
     final size = _viewerDisplay?.call();
     if (size == null) return null;
@@ -161,6 +192,8 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     String endpoint, {
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
     required VoidCallback onClosed,
   }) async {
@@ -181,6 +214,8 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       onClosed: onClosed,
       profile: profile,
       displayMode: displayMode,
+      tcpOnly: tcpOnly,
+      lanOnly: lanOnly,
     );
   }
 
@@ -190,6 +225,8 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     required VoidCallback onClosed,
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
   }) => _connectPaired(
     address: invitation.endpoint.host,
     port: invitation.endpoint.port,
@@ -199,6 +236,8 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     onClosed: onClosed,
     profile: profile,
     displayMode: displayMode,
+    tcpOnly: tcpOnly,
+    lanOnly: lanOnly,
   );
 
   Future<T> _connectPaired({
@@ -210,6 +249,8 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     required VoidCallback onClosed,
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    required bool tcpOnly,
+    required bool lanOnly,
   }) async {
     final trust = _trust;
     if (trust == null) throw StateError('Сопряжение недоступно');
@@ -228,6 +269,8 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       onClosed: onClosed,
       profile: profile,
       displayMode: displayMode,
+      tcpOnly: tcpOnly,
+      lanOnly: lanOnly,
     );
   }
 

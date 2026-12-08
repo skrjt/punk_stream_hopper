@@ -36,6 +36,7 @@ class _DesktopFake extends DesktopController {
   final trustedAddresses = <String>{};
   final connectionProfiles = <StreamProfile?>[];
   final connectionDisplayModes = <StreamDisplayMode?>[];
+  final connectionTransports = <({bool tcpOnly, bool lanOnly})>[];
   final pairingDecisions = <bool>[];
   final viewerDecisions = <bool>[];
   final keys = <(int, bool)>[];
@@ -67,11 +68,14 @@ class _DesktopFake extends DesktopController {
     String invitation, {
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
     Future<bool> Function(String code)? confirm,
   }) async {
     connections.add(invitation);
     connectionProfiles.add(profile);
     connectionDisplayModes.add(displayMode);
+    connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (invitationNeedsConfirmation &&
         (confirm == null || !await _confirmConnection(confirm))) {
       return;
@@ -88,11 +92,14 @@ class _DesktopFake extends DesktopController {
     String address, {
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
   }) async {
     discoveredConnections.add(address);
     connectionProfiles.add(profile);
     connectionDisplayModes.add(displayMode);
+    connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (!isTrustedDiscovered(address) && !await _confirmConnection(confirm)) {
       return;
     }
@@ -306,12 +313,18 @@ void main() {
       await selectSetting(tester, 'Дисплей хоста', 'Основной дисплей');
       await tester.enterText(invitation, 'punk://remote-invitation');
       await tester.pump();
+      final localRoute = find.text('Только локальный маршрут');
+      await tester.ensureVisible(localRoute);
+      await tester.tap(localRoute);
 
       await tester.tap(connect);
       await tester.pump();
 
       expect(controller.connections, ['punk://remote-invitation']);
       expect(controller.connectionDisplayModes, [StreamDisplayMode.primary]);
+      expect(controller.connectionTransports, [
+        (tcpOnly: false, lanOnly: true),
+      ]);
       expect(find.text('492108', findRichText: true), findsOneWidget);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsNothing);
@@ -409,14 +422,15 @@ void main() {
       expect(controller.discoveredConnections, [address]);
       expect(controller.connectionProfiles, [null]);
       expect(controller.connectionDisplayModes, [null]);
+      expect(controller.connectionTransports, [
+        (tcpOnly: false, lanOnly: false),
+      ]);
       expect(controller.viewerDecisions, isEmpty);
       expect(find.text('Сопряжение с ПК'), findsNothing);
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Параметры доверенного ПК задают дисплей без нового кода', (
-      tester,
-    ) async {
+    testWidgets('Доверенный ПК принимает выбор дисплея и TCP', (tester) async {
       const address = '192.168.1.4:44112';
       controller.devices = [(name: 'Другой ПК', address: address)];
       controller.trustedAddresses.add(address);
@@ -438,11 +452,16 @@ void main() {
         'Дисплей хоста',
         'Отдельный виртуальный дисплей',
       );
+      await selectSetting(tester, 'Транспорт', 'TCP (эксперимент)');
+      final localRoute = find.text('Только локальный маршрут');
+      await tester.ensureVisible(localRoute);
+      await tester.tap(localRoute);
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.discoveredConnections, [address]);
       expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
+      expect(controller.connectionTransports, [(tcpOnly: true, lanOnly: true)]);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsOneWidget);
     });
@@ -462,18 +481,22 @@ void main() {
       expect(surface, findsNothing);
     });
 
-    testWidgets('Передаёт выбранное зрителем разрешение и FPS', (tester) async {
+    testWidgets('Приглашение передаёт разрешение, FPS и TCP', (tester) async {
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
 
       await selectSetting(tester, 'Разрешение', '1440p');
       await selectSetting(tester, 'Частота кадров', '30 FPS');
+      await selectSetting(tester, 'Транспорт', 'TCP (эксперимент)');
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.connectionProfiles, [
         (width: 2560, height: 1440, fps: 30),
+      ]);
+      expect(controller.connectionTransports, [
+        (tcpOnly: true, lanOnly: false),
       ]);
       expect(surface, findsOneWidget);
     });

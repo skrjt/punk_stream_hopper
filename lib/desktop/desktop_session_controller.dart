@@ -31,6 +31,7 @@ final class DesktopSessionController extends DesktopController {
   final _clientOperations = Lock();
   final _hostOperations = Lock();
   final _qualityOperations = Lock();
+  final _automaticFrameRate = AutomaticStreamFrameRate();
   late final StreamSubscription<List<DiscoveredPeer>> _discovery;
   DesktopClientSession? _client;
   HostSession? _host;
@@ -42,8 +43,10 @@ final class DesktopSessionController extends DesktopController {
   bool _showStreamDiagnostics = true;
   bool _closed = false;
   bool _viewerActive = true;
+  bool _reduceQualityWhenUnfocused = true;
   Timer? _backgroundDelay;
   MediaDesktopClientSession? _backgroundClient;
+  int? _appliedAutomaticLimit;
   StreamProfile? _requestedStreamProfile;
   String? _status;
 
@@ -99,11 +102,37 @@ final class DesktopSessionController extends DesktopController {
   bool get showStreamDiagnostics => _showStreamDiagnostics;
 
   @override
+  bool get reduceQualityWhenUnfocused => _reduceQualityWhenUnfocused;
+
+  @override
+  bool get backgroundQualityRequested =>
+      _shouldReduceQuality && _backgroundClient != null;
+
+  @override
+  int? get automaticFrameRateLimit =>
+      _requestedStreamProfile == null ? _appliedAutomaticLimit : null;
+
+  int? get _desiredAutomaticLimit =>
+      _requestedStreamProfile == null ? _automaticFrameRate.limit : null;
+
+  bool get _shouldReduceQuality =>
+      _reduceQualityWhenUnfocused && !_viewerActive;
+
+  @override
   StreamProfile? get requestedStreamProfile => _requestedStreamProfile;
 
   @override
   void setShowStreamDiagnostics(bool visible) {
     _showStreamDiagnostics = visible;
+    _notify();
+  }
+
+  @override
+  void setReduceQualityWhenUnfocused(bool enabled) {
+    if (_closed || _reduceQualityWhenUnfocused == enabled) return;
+    _reduceQualityWhenUnfocused = enabled;
+    final client = _client;
+    if (client is MediaDesktopClientSession) _scheduleViewerQuality(client);
     _notify();
   }
 
@@ -115,7 +144,7 @@ final class DesktopSessionController extends DesktopController {
           throw StateError('Настройки доступны в активном сеансе');
         }
         final encoding = client.encodingProfile(profile);
-        final background = !_viewerActive;
+        final background = _shouldReduceQuality;
         if (background) _backgroundClient = client;
         final applied = await client.updateStreamProfile(
           background ? _backgroundProfile(encoding) : encoding,
@@ -123,6 +152,8 @@ final class DesktopSessionController extends DesktopController {
         if (!identical(_client, client)) return;
         _backgroundClient = background ? client : null;
         _requestedStreamProfile = profile;
+        _automaticFrameRate.reset();
+        _appliedAutomaticLimit = null;
         if (!background &&
             profile != null &&
             (applied.width < encoding.width ||
@@ -142,12 +173,13 @@ final class DesktopSessionController extends DesktopController {
     _viewerActive = active;
     final client = _client;
     if (client is MediaDesktopClientSession) _scheduleViewerQuality(client);
+    _notify();
   }
 
   void _scheduleViewerQuality(MediaDesktopClientSession client) {
     _backgroundDelay?.cancel();
     _backgroundDelay = null;
-    if (_viewerActive) {
+    if (!_shouldReduceQuality) {
       unawaited(_adjustViewerQuality(client));
     } else {
       _backgroundDelay = Timer(const Duration(milliseconds: 450), () {
@@ -160,18 +192,30 @@ final class DesktopSessionController extends DesktopController {
   Future<void> _adjustViewerQuality(MediaDesktopClientSession client) =>
       _qualityOperations.synchronized(() async {
         if (_closed || !identical(_client, client)) return;
-        final background = !_viewerActive;
-        if (background == identical(_backgroundClient, client)) return;
-        final encoding = client.encodingProfile(_requestedStreamProfile);
-        if (background) _backgroundClient = client;
+        final background = _shouldReduceQuality;
+        final limit = _desiredAutomaticLimit;
+        if (background == identical(_backgroundClient, client) &&
+            (background || limit == _appliedAutomaticLimit)) {
+          return;
+        }
+        final encoding = _currentEncoding(client);
+        if (background) {
+          _backgroundClient = client;
+          _notify();
+        }
         try {
           await client.updateStreamProfile(
             background ? _backgroundProfile(encoding) : encoding,
           );
           if (!background && identical(_client, client)) {
             _backgroundClient = null;
+            _appliedAutomaticLimit = limit;
+            _notify();
           }
         } catch (error) {
+          if (!background && identical(_client, client)) {
+            _automaticFrameRate.reset(_appliedAutomaticLimit);
+          }
           stderr.writeln(
             'Не удалось автоматически изменить качество (${error.runtimeType})',
           );
@@ -183,6 +227,27 @@ final class DesktopSessionController extends DesktopController {
       (width: 1280, height: 720, fps: math.min(15, encoding.fps)),
       (width: encoding.width, height: encoding.height),
     );
+  }
+
+  StreamProfile _currentEncoding(MediaDesktopClientSession client) {
+    final profile = client.encodingProfile(_requestedStreamProfile);
+    final limit = _desiredAutomaticLimit;
+    return limit == null
+        ? profile
+        : (width: profile.width, height: profile.height, fps: limit);
+  }
+
+  void _observeViewerDiagnostics() {
+    final client = _client;
+    if (client is! MediaDesktopClientSession ||
+        !_viewerActive ||
+        _requestedStreamProfile != null ||
+        _backgroundClient != null) {
+      return;
+    }
+    final sample = client.streamDiagnostics.value;
+    if (sample == null || !_automaticFrameRate.observe(sample)) return;
+    unawaited(_adjustViewerQuality(client));
   }
 
   @override
@@ -228,6 +293,8 @@ final class DesktopSessionController extends DesktopController {
     String invitation, {
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
     Future<bool> Function(String code)? confirm,
   }) => _connect(profile, (onClosed) {
     final parsed = PairingInvitation.parse(invitation);
@@ -238,6 +305,8 @@ final class DesktopSessionController extends DesktopController {
           parsed,
           profile: profile,
           displayMode: displayMode,
+          tcpOnly: tcpOnly,
+          lanOnly: lanOnly,
           onClosed: onClosed,
         );
       }
@@ -245,8 +314,17 @@ final class DesktopSessionController extends DesktopController {
         parsed,
         profile: profile,
         displayMode: displayMode,
+        tcpOnly: tcpOnly,
+        lanOnly: lanOnly,
         confirm: confirm,
         onClosed: onClosed,
+      );
+    }
+    if (tcpOnly || lanOnly) {
+      throw UnsupportedError(
+        tcpOnly
+            ? 'TCP-режим недоступен на этой платформе'
+            : 'Локальный маршрут недоступен на этой платформе',
       );
     }
     return platform.connect(parsed, profile: profile, onClosed: onClosed);
@@ -263,6 +341,8 @@ final class DesktopSessionController extends DesktopController {
     String address, {
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
   }) => _connect(profile, (onClosed) {
     final platform = _platform;
@@ -273,6 +353,8 @@ final class DesktopSessionController extends DesktopController {
       address,
       profile: profile,
       displayMode: displayMode,
+      tcpOnly: tcpOnly,
+      lanOnly: lanOnly,
       confirm: confirm,
       onClosed: onClosed,
     );
@@ -290,7 +372,7 @@ final class DesktopSessionController extends DesktopController {
       await _openClient(open);
       if (_client != null) _requestedStreamProfile = profile;
       if (_client case final MediaDesktopClientSession client
-          when !_viewerActive) {
+          when _shouldReduceQuality) {
         _scheduleViewerQuality(client);
       }
     } catch (error, stackTrace) {
@@ -385,6 +467,9 @@ final class DesktopSessionController extends DesktopController {
     }
     _client = session;
     session.aspectRatioChanges.addListener(_notify);
+    if (session is MediaDesktopClientSession) {
+      session.streamDiagnostics.addListener(_observeViewerDiagnostics);
+    }
   }
 
   Future<void> _closeClient() async {
@@ -394,6 +479,11 @@ final class DesktopSessionController extends DesktopController {
     _backgroundDelay?.cancel();
     _backgroundDelay = null;
     _backgroundClient = null;
+    _automaticFrameRate.reset();
+    _appliedAutomaticLimit = null;
+    if (session is MediaDesktopClientSession) {
+      session.streamDiagnostics.removeListener(_observeViewerDiagnostics);
+    }
     session.aspectRatioChanges.removeListener(_notify);
     session.sendInput(const ReleaseInput());
     _notify();
@@ -456,6 +546,7 @@ final class DesktopSessionController extends DesktopController {
       LanPairingException(status: HttpStatus.notFound) => 'Обновите Punk Stream Hopper на удалённом ПК для сопряжения с подтверждением',
       LanPairingException() => error.toString(),
       FormatException() => error.message,
+      UnsupportedError(:final message) => message,
       TimeoutException() => '$message. Устройство не ответило вовремя',
       SocketException() => '$message. Проверьте сеть и запуск трансляции',
       _ => message,

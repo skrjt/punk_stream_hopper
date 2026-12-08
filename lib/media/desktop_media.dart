@@ -65,6 +65,7 @@ class DesktopMedia {
       final answer = await _gatherLocalDescription(
         peer,
         await peer.createAnswer(),
+        tcpOnly: _offersOnlyTcpCandidates(offer),
       );
       return MediaHostSession._(
         peer: peer,
@@ -85,7 +86,16 @@ class DesktopMedia {
   /// Готовит поверхность просмотра и предложение для согласования сеанса
   Future<MediaClientSession> openClient({
     required void Function() onClosed,
+    bool tcpOnly = false,
+    String? localLanAddress,
+    String? remoteLanAddress,
   }) async {
+    if ((localLanAddress == null) != (remoteLanAddress == null)) {
+      throw ArgumentError('Для прямого LAN-подключения укажите оба адреса.');
+    }
+    final lanAddresses = localLanAddress != null && remoteLanAddress != null
+        ? (local: localLanAddress, remote: remoteLanAddress)
+        : null;
     final peer = await _createPeer();
     final renderer = RTCVideoRenderer();
     try {
@@ -102,12 +112,16 @@ class DesktopMedia {
       final offer = await _gatherLocalDescription(
         peer,
         await peer.createOffer(),
+        tcpOnly: tcpOnly,
+        lanAddress: lanAddresses?.local,
       );
       return MediaClientSession._(
         renderer,
         input,
         peer: peer,
         offer: offer,
+        tcpOnly: tcpOnly,
+        lanAddresses: lanAddresses,
         onClosed: onClosed,
       );
     } catch (error, stack) {
@@ -217,9 +231,12 @@ class DesktopMedia {
 
 const _tuneProfile = 'stream-profile';
 const _tuneAck = 'stream-profile-ack';
+const _hostStatsRequest = 'host-stats';
+const _hostStatsReply = 'host-stats-reply';
+const _hostStatsReplyLimit = 256;
 
-Object? _decodeControl(String payload) {
-  if (payload.length > 128) return null;
+Object? _decodeControl(String payload, {int maxLength = 128}) {
+  if (payload.length > maxLength) return null;
   try {
     return jsonDecode(payload);
   } on FormatException {
@@ -229,8 +246,10 @@ Object? _decodeControl(String payload) {
 
 Future<String> _gatherLocalDescription(
   RTCPeerConnection peer,
-  RTCSessionDescription description,
-) async {
+  RTCSessionDescription description, {
+  bool tcpOnly = false,
+  String? lanAddress,
+}) async {
   final gathered = Completer<void>();
   const complete = RTCIceGatheringState.RTCIceGatheringStateComplete;
   peer.onIceGatheringState = (state) {
@@ -249,6 +268,16 @@ Future<String> _gatherLocalDescription(
       );
     }
     final sdp = (await peer.getLocalDescription())?.sdp;
+    if (tcpOnly || lanAddress != null) {
+      return _restrictIceCandidates(
+        sdp ?? '',
+        tcpOnly: tcpOnly,
+        lanAddress: lanAddress,
+        noCandidates: lanAddress != null
+            ? 'WebRTC не собрал локальные ICE-кандидаты для LAN-адреса $lanAddress.'
+            : 'WebRTC не собрал локальные ICE-кандидаты TCP.',
+      );
+    }
     if (sdp == null || !sdp.contains('\na=candidate:')) {
       throw StateError('В описании WebRTC нет локальных ICE-кандидатов');
     }
@@ -256,6 +285,52 @@ Future<String> _gatherLocalDescription(
   } finally {
     peer.onIceGatheringState = null;
   }
+}
+
+final _iceCandidateLine = RegExp(
+  r'^a=candidate:[^\r\n]*(?:\r\n|[\r\n]|$)',
+  multiLine: true,
+);
+final _iceCandidateFields = RegExp(
+  r'^(?:a=)?candidate:\S+[ \t]+[0-9]+[ \t]+(\S+)[ \t]+[0-9]+[ \t]+(\S+)[ \t]+[0-9]+[ \t]+typ[ \t]+\S+',
+  caseSensitive: false,
+);
+
+({String protocol, String address})? _parseIceCandidate(String candidate) {
+  final fields = _iceCandidateFields.firstMatch(candidate);
+  if (fields == null) return null;
+  return (protocol: fields[1]!.toLowerCase(), address: fields[2]!);
+}
+
+bool _offersOnlyTcpCandidates(String offer) {
+  final candidates = _iceCandidateLine.allMatches(offer);
+  return candidates.isNotEmpty &&
+      candidates.every(
+        (match) => _parseIceCandidate(match[0]!)?.protocol == 'tcp',
+      );
+}
+
+String _restrictIceCandidates(
+  String sdp, {
+  required bool tcpOnly,
+  required String? lanAddress,
+  required String noCandidates,
+}) {
+  var foundCandidate = false;
+  final filtered = sdp.replaceAllMapped(_iceCandidateLine, (match) {
+    final line = match[0]!;
+    final candidate = _parseIceCandidate(line);
+    if (candidate == null ||
+        (candidate.protocol != 'tcp' &&
+            (tcpOnly || candidate.protocol != 'udp')) ||
+        (lanAddress != null && candidate.address != lanAddress)) {
+      return '';
+    }
+    foundCandidate = true;
+    return line;
+  });
+  if (!foundCandidate) throw FormatException(noCandidates);
+  return filtered;
 }
 
 Future<void> _disposeAfterSetupError(

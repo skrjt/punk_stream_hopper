@@ -17,10 +17,14 @@ abstract class DesktopController extends ChangeNotifier {
   bool isTrustedDiscovered(String address) => false;
   ValueListenable<StreamDiagnostics?>? get streamDiagnostics => null;
   bool get showStreamDiagnostics => true;
+  bool get reduceQualityWhenUnfocused => true;
+  bool get backgroundQualityRequested => false;
+  int? get automaticFrameRateLimit => null;
   StreamProfile? get requestedStreamProfile => null;
 
   void decidePairing(bool approved) {}
   void setShowStreamDiagnostics(bool visible) {}
+  void setReduceQualityWhenUnfocused(bool enabled) {}
   Future<void> updateStreamProfile(StreamProfile? profile) async {}
 
   /// Пропорции кадра для расчёта области удалённого ввода
@@ -34,12 +38,16 @@ abstract class DesktopController extends ChangeNotifier {
     String invitation, {
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
     Future<bool> Function(String code)? confirm,
   });
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
     StreamDisplayMode? displayMode,
+    bool tcpOnly = false,
+    bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
   });
   Future<void> disconnect();

@@ -114,7 +114,13 @@ class RemoteDesktopView extends StatelessWidget {
                   if (diagnostics != null)
                     Align(
                       alignment: AlignmentDirectional.bottomEnd,
-                      child: _DiagnosticsOverlay(diagnostics: diagnostics),
+                      child: _DiagnosticsOverlay(
+                        diagnostics: diagnostics,
+                        backgroundQuality:
+                            controller.backgroundQualityRequested,
+                        automaticFrameRateLimit:
+                            controller.automaticFrameRateLimit,
+                      ),
                     ),
                 ],
               ),
@@ -186,9 +192,15 @@ class RemoteDesktopView extends StatelessWidget {
 }
 
 class _DiagnosticsOverlay extends StatelessWidget {
-  const _DiagnosticsOverlay({required this.diagnostics});
+  const _DiagnosticsOverlay({
+    required this.diagnostics,
+    required this.backgroundQuality,
+    required this.automaticFrameRateLimit,
+  });
 
   final ValueListenable<StreamDiagnostics?> diagnostics;
+  final bool backgroundQuality;
+  final int? automaticFrameRateLimit;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
@@ -207,6 +219,8 @@ class _DiagnosticsOverlay extends StatelessWidget {
         packetLossPercent: loss,
         roundTripMs: roundTrip,
         stalled: stalled,
+        host: host,
+        candidateProtocol: protocol,
       ) = sample;
       final video = [
         if (width != null && height != null) '$width × $height',
@@ -215,26 +229,58 @@ class _DiagnosticsOverlay extends StatelessWidget {
         ?codec,
       ];
       final network = [
+        ?protocol,
         if (jitter != null) 'Джиттер ${_decimal(jitter)} мс',
         if (loss != null) 'Потери ${_decimal(loss)}%',
         if (roundTrip != null) 'RTT ${roundTrip.toStringAsFixed(0)} мс',
       ];
       final playback = [
+        if (backgroundQuality) 'Фоновый режим · до 15 FPS',
+        if (automaticFrameRateLimit case final limit? when !backgroundQuality)
+          'Авто · до $limit FPS',
         if (jitterBuffer != null) 'Буфер ${_decimal(jitterBuffer)} мс',
         if (droppedFrames != null && droppedFrames > 0)
           'Пропущено кадров: $droppedFrames',
       ];
+      final hostVideo = <String>[];
+      final hostLink = <String>[];
+      if (host != null) {
+        if (host.captureFps case final fps?) {
+          hostVideo.add('Захват ${fps.toStringAsFixed(0)} FPS');
+        }
+        if (host.encodedFps case final fps?) {
+          hostVideo.add('Кодирование ${fps.toStringAsFixed(0)} FPS');
+        }
+        if (host.averageEncodeMs case final delay?) {
+          hostVideo.add('${_decimal(delay)} мс/кадр');
+        }
+        if (host.encoderImplementation case final name?) {
+          hostVideo.add(name);
+        }
+        if (host.availableOutgoingMbps case final capacity?) {
+          hostLink.add('Оценка канала ${_decimal(capacity)} Мбит/с');
+        }
+        if (host.qualityLimitationReason case 'bandwidth') {
+          hostLink.add('Поток ограничен сетью');
+        } else if (host.qualityLimitationReason case 'cpu') {
+          hostLink.add('Поток ограничен нагрузкой хоста');
+        }
+      }
       final warning = switch ((stalled, loss, jitter, roundTrip)) {
         (true, _, _, _) => 'Задержка кадров',
         (_, final loss?, _, _) when loss >= 2 => 'Высокие потери пакетов',
-        (_, _, final jitter?, _) when jitter >= 30 => 'Высокий джиттер',
         (_, _, _, final roundTrip?) when roundTrip >= 150 =>
           'Высокая задержка сети',
+        (_, _, final jitter?, _)
+            when jitter >= 30 && (droppedFrames ?? 0) > 0 =>
+          'Высокий джиттер',
         _ => null,
       };
       if (video.isEmpty &&
           network.isEmpty &&
           playback.isEmpty &&
+          hostVideo.isEmpty &&
+          hostLink.isEmpty &&
           warning == null) {
         return const SizedBox.shrink();
       }
@@ -262,6 +308,8 @@ class _DiagnosticsOverlay extends StatelessWidget {
                   if (video.isNotEmpty) Text(video.join(' · ')),
                   if (network.isNotEmpty) Text(network.join(' · ')),
                   if (playback.isNotEmpty) Text(playback.join(' · ')),
+                  if (hostVideo.isNotEmpty) Text(hostVideo.join(' · ')),
+                  if (hostLink.isNotEmpty) Text(hostLink.join(' · ')),
                   if (warning != null)
                     Text(
                       warning,

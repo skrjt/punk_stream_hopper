@@ -10,12 +10,8 @@ typedef LanInterface = ({NetworkInterface network, InternetAddress address});
 
 /// Выбирает локальный IPv4, отдавая предпочтение физическому адаптеру.
 Future<LanInterface?> preferredLanInterface() async {
-  final interfaces = await NetworkInterface.list(
-    type: InternetAddressType.IPv4,
-    includeLinkLocal: true,
-  );
   final candidates = [
-    for (final network in interfaces)
+    for (final network in await _ipv4Interfaces())
       for (final address in network.addresses)
         if (_isLanAddress(address.address))
           (network: network, address: address),
@@ -26,21 +22,37 @@ Future<LanInterface?> preferredLanInterface() async {
   return candidates.firstOrNull;
 }
 
+/// Проверяет исходный IPv4, который ОС выбрала для соединения с хостом.
+Future<bool> isDirectLanSource(InternetAddress source) async {
+  if (!_isLanAddress(source.address)) return false;
+  for (final network in await _ipv4Interfaces()) {
+    if (!_virtualInterface.hasMatch(network.name) &&
+        network.addresses.any((address) => address.address == source.address)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+Future<List<NetworkInterface>> _ipv4Interfaces() => NetworkInterface.list(
+  type: InternetAddressType.IPv4,
+  includeLinkLocal: true,
+);
+
 bool _isLanAddress(String address) =>
     address.startsWith('192.168.') ||
     address.startsWith('10.') ||
     address.startsWith('169.254.') ||
     RegExp(r'^172\.(1[6-9]|2[0-9]|3[01])\.').hasMatch(address);
 
+final _virtualInterface = RegExp(
+  r'vpn|virtual|vethernet|wsl|docker|tunnel|wireguard|wintun|tailscale|zerotier|outline|^utun|^tun\d|^tap\d|^wg\d',
+  caseSensitive: false,
+);
+
 int _addressPriority(LanInterface candidate) {
   if (candidate.address.isLinkLocal) return 2;
-  if (RegExp(
-    r'vpn|virtual|vethernet|wsl|docker|tunnel|^utun',
-    caseSensitive: false,
-  ).hasMatch(candidate.network.name)) {
-    return 1;
-  }
-  return 0;
+  return _virtualInterface.hasMatch(candidate.network.name) ? 1 : 0;
 }
 
 /// Обнаружение устройств по объявлениям в одном сегменте локальной сети
