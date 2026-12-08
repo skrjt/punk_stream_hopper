@@ -1,9 +1,18 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:punk_macos/punk_macos.dart';
+import 'package:punk_stream_hopper/desktop/desktop_session_controller.dart';
+import 'package:punk_stream_hopper/desktop/host_display.dart';
+import 'package:punk_stream_hopper/desktop/macos_remote_desktop_platform.dart';
 import 'package:punk_stream_hopper/media/desktop_media.dart';
+import 'package:stream_core/stream_core.dart';
+import 'package:stream_lan/stream_lan.dart';
+
+final class _LoopbackHttpOverrides extends HttpOverrides {}
 
 final class _WebRTCPlatform {
   _WebRTCPlatform(this.messenger);
@@ -40,6 +49,7 @@ final class _WebRTCPlatform {
   Completer<void>? releaseDisposal;
   bool gathersImmediately = false;
   bool failsToAnswer = false;
+  List<Map<String, Object>> stats = [];
   String localType = 'offer';
   String localSdp = 'v=0\r\na=candidate:test\r\n';
 
@@ -98,6 +108,7 @@ final class _WebRTCPlatform {
       'createAnswer' => {'type': 'answer', 'sdp': 'v=0\r\n'},
       'getIceGatheringState' => _gatheringState(),
       'getLocalDescription' => {'type': localType, 'sdp': localSdp},
+      'getStats' => {'stats': stats},
       'peerConnectionDispose' => _disposePeer(),
       _ => null,
     };
@@ -148,6 +159,206 @@ final class _WebRTCPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  group('$MacOsRemoteDesktopPlatform', () {
+    const channel = MethodChannel('punk_stream_hopper/macos');
+    const targetEvents = MethodChannel('punk_stream_hopper/macos/target');
+    const profile = (width: 1920, height: 1080, fps: 30);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late MacOsRemoteDesktopPlatform macos;
+
+    setUp(() {
+      macos = MacOsRemoteDesktopPlatform(
+        controls: const MacOsDesktopControls(),
+        discovery: null,
+      );
+    });
+    tearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(targetEvents, null);
+    });
+
+    for (final permission in [
+      'screen_permission',
+      'accessibility_permission',
+    ]) {
+      test(
+        'Отказ macOS ($permission) виден в хабе и блокирует приглашение',
+        () async {
+          final calls = <String>[];
+          const message = 'Выдайте разрешение в настройках macOS.';
+          var allowed = false;
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            calls.add(call.method);
+            if (!allowed) {
+              throw PlatformException(
+                code: 'macos_host_$permission',
+                message: message,
+              );
+            }
+            return null;
+          });
+          final controller = DesktopSessionController(
+            platform: macos,
+            fullscreen: (_) async {},
+          );
+          addTearDown(() async {
+            await controller.shutdown();
+            controller.dispose();
+          });
+
+          Future<void> start() => controller.startHosting();
+          await start();
+          expect(controller.statusMessage, message);
+          expect(controller.hostInvitation, isNull);
+          expect(calls, ['prepareHosting']);
+
+          allowed = true;
+          await start();
+          expect(controller.statusMessage, isNull);
+          expect(controller.hostInvitation, startsWith('punk://'));
+          expect(calls, ['prepareHosting', 'prepareHosting']);
+        },
+      );
+    }
+
+    test('Остановка приёма освобождает дисплей после захвата', () async {
+      final webRtc = _WebRTCPlatform(messenger)
+        ..localType = 'answer'
+        ..gathersImmediately = true
+        ..install();
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'prepareHosting':
+            expect(call.arguments, {'virtual': true});
+          case 'pinInputTarget':
+            expect(call.arguments, {'width': 2560, 'height': 1440});
+            return {'sourceId': '2', 'width': 2560, 'height': 1440};
+          case 'releaseHostingDisplay':
+            expect(webRtc.argumentsFor('streamDispose'), hasLength(1));
+        }
+        return null;
+      });
+
+      final host = await macos.startHostingOn(HostDisplay.virtual);
+      addTearDown(() async {
+        await host.close();
+        await macos.close();
+      });
+      final invite = PairingInvitation.parse(
+        host.invitation.code.replaceFirst(
+          host.invitation.endpoint.host,
+          '127.0.0.1',
+        ),
+      );
+      await HttpOverrides.runWithHttpOverrides(
+        () => signalOffer(
+          invite,
+          'offer',
+          profile: (width: 2560, height: 1440, fps: 30),
+        ),
+        _LoopbackHttpOverrides(),
+      );
+
+      await Future.wait([host.close(), host.close()]);
+
+      expect(calls, [
+        'prepareHosting',
+        'pinInputTarget',
+        'clearInputTarget',
+        'releaseHostingDisplay',
+      ]);
+    });
+
+    test(
+      'Обрыв освобождает удерживаемый ввод и отменяет ожидающий ввод',
+      () async {
+        final webRtc = _WebRTCPlatform(messenger)
+          ..localType = 'answer'
+          ..gathersImmediately = true
+          ..install();
+        final calls = <String>[];
+        final keyStarted = Completer<void>();
+        final finishKey = Completer<void>();
+        final cleared = Completer<void>();
+        final held = <String>{};
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          switch (call.method) {
+            case 'pinInputTarget':
+              return {'sourceId': '2', 'width': 2560, 'height': 1440};
+            case 'button':
+              held.add('button');
+            case 'key':
+              held.add('key');
+              keyStarted.complete();
+              await finishKey.future;
+            case 'clearInputTarget':
+              held.clear();
+              cleared.complete();
+          }
+          return null;
+        });
+        final host = await macos.startHosting(profile);
+        addTearDown(() async {
+          if (!finishKey.isCompleted) finishKey.complete();
+          await host.close();
+          await macos.close();
+        });
+        final invite = PairingInvitation.parse(
+          host.invitation.code.replaceFirst(
+            host.invitation.endpoint.host,
+            '127.0.0.1',
+          ),
+        );
+        await HttpOverrides.runWithHttpOverrides(
+          () => signalOffer(invite, 'offer'),
+          _LoopbackHttpOverrides(),
+        );
+        await webRtc.peerEvent({
+          'event': 'didOpenDataChannel',
+          'id': 0,
+          'label': 'input',
+          'flutterId': 'testInput',
+        });
+
+        Future<void> send(String data) => webRtc.inputEvent({
+          'event': 'dataChannelReceiveMessage',
+          'id': 0,
+          'type': 'text',
+          'data': data,
+        });
+        await send('[1,1,true,0.5,0.5]');
+        await send('[3,458756,true]');
+        await keyStarted.future;
+        await send('[0,0.25,0.25]');
+        expect(held, {'button', 'key'});
+
+        await webRtc.peerEvent({
+          'event': 'peerConnectionState',
+          'state': 'disconnected',
+        });
+        expect(cleared.isCompleted, isFalse);
+        finishKey.complete();
+        await cleared.future;
+        await host.close();
+        expect(held, isEmpty);
+        expect(calls, [
+          'prepareHosting',
+          'pinInputTarget',
+          'button',
+          'key',
+          'clearInputTarget',
+        ]);
+        expect(webRtc.argumentsFor('peerConnectionClose'), hasLength(1));
+        expect(webRtc.argumentsFor('streamDispose'), hasLength(1));
+      },
+    );
+  });
+
   group('$DesktopMedia', () {
     late _WebRTCPlatform platform;
     late DesktopMedia media;
@@ -157,13 +368,8 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger,
       );
       platform.install();
-      media = DesktopMedia(
-        primaryDisplay: () async => (
-          deviceName: 'testPrimary',
-          sourceIndex: 2,
-          width: 2560,
-          height: 1440,
-        ),
+      media = const DesktopMedia(
+        screen: (sourceId: '2', width: 2560, height: 1440),
       );
     });
 
@@ -253,6 +459,91 @@ void main() {
         throwsA(isA<TimeoutException>()),
       );
       await session.close();
+    });
+
+    test(
+      'Показывает параметры декодированного потока и выбранного ICE-маршрута',
+      () async {
+        platform.gathersImmediately = true;
+        platform.stats = [
+          {
+            'id': 'video',
+            'type': 'inbound-rtp',
+            'timestamp': 1000000,
+            'values': {'kind': 'video', 'framesPerSecond': 58, 'jitter': 0.035},
+          },
+          {
+            'id': 'transport',
+            'type': 'transport',
+            'timestamp': 1000000,
+            'values': {'selectedCandidatePairId': 'route'},
+          },
+          {
+            'id': 'route',
+            'type': 'candidate-pair',
+            'timestamp': 1000000,
+            'values': {'currentRoundTripTime': 0.04},
+          },
+        ];
+        final session = await media.openClient(onClosed: () {});
+        addTearDown(session.close);
+        await platform.videoStreamAdded();
+        await platform.videoSizeChanged(2560, 1440);
+        await platform.inputEvent({
+          'event': 'dataChannelStateChanged',
+          'id': 0,
+          'state': 'open',
+        });
+        await session.waitUntilReady();
+        await Future<void>.delayed(Duration.zero);
+
+        final measured = session.streamDiagnostics.value!;
+        expect(
+          (measured.width, measured.height, measured.fps),
+          (2560, 1440, 58.0),
+        );
+        expect(measured.jitterMs, 35);
+        expect(measured.roundTripMs, 40);
+      },
+    );
+
+    test('Меняет разрешение и FPS через канал активного сеанса', () async {
+      platform.gathersImmediately = true;
+      platform.localType = 'answer';
+      final session = await media.accept(
+        'offer',
+        width: 2560,
+        height: 1440,
+        fps: 60,
+        onInput: (_) => fail('Настройки не должны попадать в управление ПК'),
+        onClosed: () {},
+      );
+      addTearDown(session.close);
+      await platform.peerEvent({
+        'event': 'didOpenDataChannel',
+        'id': 0,
+        'label': 'input',
+        'flutterId': 'testInput',
+      });
+      await platform.inputEvent({
+        'event': 'dataChannelReceiveMessage',
+        'id': 0,
+        'type': 'text',
+        'data': '["stream-profile",1,1920,1080,30]',
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      final parameters =
+          platform.argumentsFor('rtpSenderSetParameters').last as Map;
+      final encodings = parameters['parameters']['encodings'] as List;
+      expect(encodings.single, containsPair('maxFramerate', 30));
+      expect(
+        encodings.single,
+        containsPair('scaleResolutionDownBy', closeTo(4 / 3, 0.0001)),
+      );
+      expect(platform.argumentsFor('dataChannelSend'), [
+        containsPair('data', '["stream-profile-ack",1,1920,1080,30]'),
+      ]);
     });
 
     testWidgets('Показывает текстуру при появлении первого кадра', (

@@ -1,27 +1,28 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:stream_core/stream_core.dart';
+
+import '../desktop/stream_diagnostics.dart';
 
 part 'media_client_session.dart';
 part 'media_host_session.dart';
 part 'media_peer.dart';
+part 'media_diagnostics.dart';
 
-/// Адаптер трансляции основного экрана и передачи ввода по локальной сети
-///
-/// [primaryDisplay] задаёт номер устройства по Win32 и размеры в физических
-/// пикселях. При отсутствии поставщика доступен захват единственного экрана
+/// Идентификатор источника WebRTC и размеры захвата в физических пикселях.
+typedef ScreenCaptureSource = ({String sourceId, int width, int height});
+
+/// Адаптер трансляции экрана и передачи ввода по локальной сети.
 class DesktopMedia {
-  const DesktopMedia({this.primaryDisplay});
+  const DesktopMedia({this.screen});
 
-  /// Запрос идентификатора и размера основного монитора перед захватом
-  ///
-  /// Может быть null, если устройство предоставляет единственный экран
-  final Future<({String deviceName, int sourceIndex, int width, int height})>
-  Function()?
-  primaryDisplay;
+  /// При отсутствии выбранного источника доступен захват единственного экрана.
+  final ScreenCaptureSource? screen;
 
   /// Принимает предложение авторизованного клиента и захватывает экран
   ///
@@ -42,23 +43,23 @@ class DesktopMedia {
     MediaStream? capture;
     try {
       await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
-      final display = await primaryDisplay?.call();
-      final sourceId = await _screenSourceId(display?.sourceIndex);
+      final display = screen;
+      final sourceId = await _screenSourceId(display?.sourceId);
       capture = await navigator.mediaDevices.getDisplayMedia({
         'audio': false,
         'video': {
           'deviceId': {'exact': sourceId},
-          'mandatory': {'frameRate': fps.toDouble()},
+          'mandatory': {'frameRate': math.max(60, fps).toDouble()},
         },
       });
       final track = capture.getVideoTracks().single;
       final sender = await peer.addTrack(track, capture);
       if (display != null) {
-        final scale = math.max(
-          1.0,
-          math.max(display.width / width, display.height / height),
-        );
-        await _limitEncoding(sender, scale: scale, fps: fps);
+        await _fitEncoding(sender, display, (
+          width: width,
+          height: height,
+          fps: fps,
+        ));
       }
 
       final answer = await _gatherLocalDescription(
@@ -71,6 +72,9 @@ class DesktopMedia {
         answer: answer,
         onInput: onInput,
         onClosed: onClosed,
+        tune: display == null
+            ? null
+            : (profile) => _fitEncoding(sender, display, profile),
       );
     } catch (error, stack) {
       await _disposeAfterSetupError(peer, capture?.dispose);
@@ -120,23 +124,22 @@ class DesktopMedia {
     });
   }
 
-  Future<String> _screenSourceId(int? index) async {
+  Future<String> _screenSourceId(String? sourceId) async {
     final screens = await desktopCapturer.getSources(
       types: [SourceType.Screen],
     );
     if (screens.isEmpty) {
       throw StateError('Нет доступных экранов для захвата');
     }
-    if (index == null && screens.length == 1) {
+    if (sourceId == null && screens.length == 1) {
       return screens.single.id;
     }
     for (final screen in screens) {
-      // В Windows libwebrtc использует индекс устройства из EnumDisplayDevicesW
-      if (screen.id == '$index') {
+      if (screen.id == sourceId) {
         return screen.id;
       }
     }
-    throw StateError('Основной экран Windows недоступен для захвата');
+    throw StateError('Основной экран недоступен для захвата');
   }
 
   Future<void> _limitEncoding(
@@ -166,6 +169,35 @@ class DesktopMedia {
     if (!await sender.setParameters(limits)) {
       throw StateError('Кодировщик экрана отклонил параметры потока');
     }
+  }
+
+  Future<StreamProfile> _fitEncoding(
+    RTCRtpSender sender,
+    ScreenCaptureSource source,
+    StreamProfile profile,
+  ) async {
+    final scale = math.max(
+      1.0,
+      math.max(source.width / profile.width, source.height / profile.height),
+    );
+    await _limitEncoding(sender, scale: scale, fps: profile.fps);
+    return (
+      width: (source.width / scale).floor(),
+      height: (source.height / scale).floor(),
+      fps: profile.fps,
+    );
+  }
+}
+
+const _tuneProfile = 'stream-profile';
+const _tuneAck = 'stream-profile-ack';
+
+Object? _decodeControl(String payload) {
+  if (payload.length > 128) return null;
+  try {
+    return jsonDecode(payload);
+  } on FormatException {
+    return null;
   }
 }
 

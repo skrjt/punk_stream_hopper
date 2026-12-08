@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 
-/// Ввод в основной дисплей и полноэкранный режим окна приложения в Windows.
+/// Ввод, режим окна и защита локальных данных в Windows.
 class WindowsDesktopControls {
   const WindowsDesktopControls();
 
@@ -53,6 +53,32 @@ class WindowsDesktopControls {
   /// Изменение режима окна приложения с восстановлением его расположения.
   Future<void> setFullscreen(bool enabled) =>
       _channel.invokeMethod<void>('setFullscreen', {'enabled': enabled});
+
+  /// Шифрует состояние доверия для текущего пользователя Windows.
+  Future<Uint8List> protectTrustState(String scope, Uint8List data) =>
+      _transformTrustState('protectTrustState', scope, data);
+
+  /// Расшифровывает состояние доверия из того же хранилища.
+  Future<Uint8List> unprotectTrustState(String scope, Uint8List data) =>
+      _transformTrustState('unprotectTrustState', scope, data);
+
+  Future<Uint8List> _transformTrustState(
+    String method,
+    String scope,
+    Uint8List data,
+  ) async {
+    final result = await _channel.invokeMethod<Uint8List>(method, {
+      'scope': scope,
+      'data': data,
+    });
+    if (result == null || result.isEmpty) {
+      throw PlatformException(
+        code: 'windows_trust_protection',
+        message: 'Windows не вернула состояние хранилища доверия',
+      );
+    }
+    return result;
+  }
 
   /// Геометрия основного дисплея в физических пикселях и его индекс Win32.
   Future<({String deviceName, int width, int height, int sourceIndex})>

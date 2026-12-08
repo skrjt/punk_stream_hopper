@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../desktop/host_display.dart';
 import 'desktop_controller.dart';
 import 'hosting_panel.dart';
 import 'workspace_panel.dart';
@@ -10,8 +11,8 @@ class DesktopWorkspace extends StatelessWidget {
     required this.status,
     required this.onAddDevice,
     required this.onSelectDevice,
-    required this.quality,
-    required this.onSelectQuality,
+    required this.display,
+    required this.onSelectDisplay,
     required this.isBusy,
     required this.onToggleHosting,
     required this.onOpenInvitation,
@@ -22,8 +23,8 @@ class DesktopWorkspace extends StatelessWidget {
   final String? status;
   final VoidCallback onAddDevice;
   final ValueChanged<({String name, String address})> onSelectDevice;
-  final StreamQuality quality;
-  final ValueChanged<StreamQuality> onSelectQuality;
+  final HostDisplay display;
+  final ValueChanged<HostDisplay> onSelectDisplay;
   final bool isBusy;
   final VoidCallback onToggleHosting;
   final VoidCallback onOpenInvitation;
@@ -166,13 +167,14 @@ class DesktopWorkspace extends StatelessWidget {
     final devices = WorkspacePanel(
       icon: Icons.dns_outlined,
       title: 'Устройства в сети',
-      subtitle: 'Выберите найденный компьютер для сопряжения.',
+      subtitle: 'Выберите компьютер, чтобы запросить доступ.',
       children: [_buildDevices(context)],
     );
     final hosting = HostingPanel(
       isHosting: controller.hostInvitation != null,
-      quality: quality,
-      onSelectQuality: onSelectQuality,
+      supportsVirtualDisplays: controller.supportsVirtualDisplays,
+      display: display,
+      onSelectDisplay: onSelectDisplay,
       isBusy: isBusy,
       onToggleHosting: onToggleHosting,
       onOpenInvitation: onOpenInvitation,

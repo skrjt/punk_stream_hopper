@@ -7,9 +7,99 @@ import 'package:stream_lan/stream_lan.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+    'Доверенный зритель получает новое приглашение без повторного запроса',
+    () async {
+      final hostId = base64UrlEncode(List.filled(16, 1)).substring(0, 22);
+      final viewerId = base64UrlEncode(List.filled(16, 2)).substring(0, 22);
+      final trustedViewers = <String, LanTrustedPeer>{};
+      LanTrustedPeer? savedHost;
+      String? displayedCode;
+      var approvals = 0;
+      final host = await SignalHost.open(
+        bindAddress: InternetAddress.loopbackIPv4,
+        advertisedAddress: '127.0.0.1',
+        onOffer: (offer, _) async => 'answer $offer',
+        pairing: (
+          deviceId: hostId,
+          deviceName: 'Хост',
+          findTrusted: (id) => trustedViewers[id],
+          saveTrusted: (peer) async {
+            trustedViewers[peer.id] = peer;
+          },
+          approve: (request) async {
+            expect(request.code, displayedCode);
+            approvals++;
+            return true;
+          },
+        ),
+      );
+      addTearDown(host.close);
+
+      Future<PairingInvitation> connect({
+        LanTrustedPeer? trusted,
+        PairingInvitation? manualInvitation,
+      }) => requestLanPairing(
+        address: host.invitation.endpoint.host,
+        port: host.invitation.endpoint.port,
+        deviceId: viewerId,
+        name: 'Зритель',
+        trustedPeer: trusted,
+        manualInvitation: manualInvitation,
+        confirm: (code) async {
+          expect(trusted, isNull);
+          displayedCode = code;
+          return true;
+        },
+        saveTrusted: (peer) async {
+          savedHost = peer;
+        },
+      );
+
+      final manualInvitation = host.invitation;
+      await expectLater(
+        signalOffer(manualInvitation, 'offer without approval'),
+        throwsA(
+          isA<SignalException>().having(
+            (error) => error.status,
+            'status',
+            HttpStatus.forbidden,
+          ),
+        ),
+      );
+      expect(approvals, 0);
+
+      final first = await connect(manualInvitation: manualInvitation);
+      expect(first.code, isNot(manualInvitation.code));
+      expect(await signalOffer(first, 'first'), 'answer first');
+      expect(savedHost?.id, hostId);
+      expect(trustedViewers[viewerId]?.key, savedHost?.key);
+      expect(host.rearm(), isTrue);
+      expect(host.invitation.code, isNot(manualInvitation.code));
+      await expectLater(
+        connect(manualInvitation: manualInvitation),
+        throwsA(
+          isA<LanPairingException>().having(
+            (error) => error.status,
+            'status',
+            HttpStatus.forbidden,
+          ),
+        ),
+      );
+
+      final second = await connect(trusted: savedHost);
+      expect(second.code, isNot(first.code));
+      expect(await signalOffer(second, 'second'), 'answer second');
+      expect(approvals, 1);
+    },
+  );
+
   group('Обмен параметрами WebRTC', () {
     test('Передаёт предложение и подтверждает ответ на loopback', () async {
-      final host = await _open((offer) async => 'Ответ на $offer');
+      final host = await _open((offer, profile) async {
+        expect(profile, isNull);
+        return 'Ответ на $offer';
+      });
 
       final answer = await signalOffer(host.invitation, 'v=0');
 
@@ -18,7 +108,7 @@ void main() {
 
     test('Отклоняет неверное приглашение без запуска захвата', () async {
       var offers = 0;
-      final host = await _open((_) async => 'answer ${++offers}');
+      final host = await _open((_, _) async => 'answer ${++offers}');
       final wrongInvitation = PairingInvitation.create(
         address: '127.0.0.1',
         port: host.invitation.endpoint.port,
@@ -38,7 +128,7 @@ void main() {
       () async {
         final inProgress = Completer<void>();
         final response = Completer<String>();
-        final host = await _open((_) {
+        final host = await _open((_, _) {
           inProgress.complete();
           return response.future;
         });
@@ -61,7 +151,7 @@ void main() {
     test(
       'Отклоняет крупное тело и сохраняет действительность приглашения',
       () async {
-        final host = await _open((_) async => 'answer');
+        final host = await _open((_, _) async => 'answer');
         final client = HttpClient();
         addTearDown(() => client.close(force: true));
         final request = await client.postUrl(host.invitation.endpoint);
@@ -80,7 +170,7 @@ void main() {
       'После отказа захвата приглашение позволяет повторить согласование',
       () async {
         var attempts = 0;
-        final host = await _open((_) async {
+        final host = await _open((_, _) async {
           attempts++;
           if (attempts == 1) throw StateError('Захват недоступен');
           return 'answer';
@@ -116,10 +206,182 @@ void main() {
         throwsA(isA<SignalException>()),
       );
     });
+
+    test('Передаёт подписанные параметры зрителя', () async {
+      const expected = (width: 2560, height: 1440, fps: 60);
+      final host = await _open((offer, profile) async {
+        expect(offer, 'offer');
+        expect(profile, expected);
+        return 'answer';
+      });
+
+      expect(
+        await signalOffer(host.invitation, 'offer', profile: expected),
+        'answer',
+      );
+    });
+
+    test(
+      'Старая версия хоста проверяет подпись SDP с новым клиентом',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final invitation = PairingInvitation.create(
+          address: '127.0.0.1',
+          port: server.port,
+        );
+        server.listen((request) async {
+          final json =
+              jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          final nonce = json['nonce'] as String;
+          if (invitation.verifies(
+            signature: json['proof'] as String,
+            role: 'offer',
+            nonce: nonce,
+            description: json['description'] as String,
+          )) {
+            request.response.write(
+              jsonEncode({
+                'description': 'answer',
+                'proof': invitation.sign(
+                  role: 'answer',
+                  nonce: nonce,
+                  description: 'answer',
+                ),
+              }),
+            );
+          } else {
+            request.response.statusCode = HttpStatus.forbidden;
+          }
+          await request.response.close();
+        });
+
+        expect(
+          await signalOffer(
+            invitation,
+            'offer',
+            profile: (width: 3840, height: 2160, fps: 60),
+          ),
+          'answer',
+        );
+      },
+    );
+
+    test('Проверяет подпись профиля до захвата и расходования кода', () async {
+      var offers = 0;
+      final host = await _open((_, _) async => 'answer ${++offers}');
+      final invitation = host.invitation;
+      const profile = [1920, 1080, 30];
+      final proof = _profileProof(invitation, 'offer', profile);
+
+      for (final request in [
+        _offer(invitation, 'offer', {'profile': profile}),
+        _offer(invitation, 'offer', {
+          'profile': [1920, 1080, 60],
+          'profileProof': proof,
+        }),
+        _offer(invitation, 'different offer', {
+          'profile': profile,
+          'profileProof': proof,
+        }),
+      ]) {
+        expect(await _request(invitation, request), HttpStatus.forbidden);
+      }
+
+      expect(offers, 0);
+      expect(await signalOffer(invitation, 'offer'), 'answer 1');
+    });
+
+    test('Проверяет диапазоны профиля до подключения и захвата', () async {
+      var offers = 0;
+      final host = await _open((_, _) async => 'answer ${++offers}');
+      final invitation = host.invitation;
+
+      const invalidProfiles = [
+        (width: 3842, height: 2160, fps: 60),
+        (width: 1921, height: 1080, fps: 60),
+        (width: 3840, height: 2162, fps: 60),
+        (width: 1920, height: 1080, fps: 61),
+        (width: 0, height: 1080, fps: 30),
+        (width: 1920, height: 1080, fps: 0),
+      ];
+      for (final invalid in invalidProfiles) {
+        await expectLater(
+          signalOffer(invitation, 'offer', profile: invalid),
+          throwsFormatException,
+        );
+        final dimensions = [invalid.width, invalid.height, invalid.fps];
+        expect(
+          await _request(
+            invitation,
+            _offer(invitation, 'offer', {
+              'profile': dimensions,
+              'profileProof': _profileProof(invitation, 'offer', dimensions),
+            }),
+          ),
+          HttpStatus.badRequest,
+        );
+      }
+      expect(
+        await _request(
+          invitation,
+          _offer(invitation, 'offer', {'profileProof': '0' * 64}),
+        ),
+        HttpStatus.badRequest,
+      );
+
+      expect(offers, 0);
+      expect(await signalOffer(invitation, 'offer'), 'answer 1');
+    });
   });
 }
 
-Future<SignalHost> _open(Future<String> Function(String) callback) async {
+const _testNonce = 'abcdefghijklmnopqrstuv';
+
+String _profileProof(
+  PairingInvitation invitation,
+  String offer,
+  List<int> dimensions,
+) => invitation.sign(
+  role: 'profile',
+  nonce: _testNonce,
+  description: jsonEncode([offer, dimensions]),
+);
+
+Map<String, Object> _offer(
+  PairingInvitation invitation,
+  String description,
+  Map<String, Object> extra,
+) => {
+  'nonce': _testNonce,
+  'description': description,
+  'proof': invitation.sign(
+    role: 'offer',
+    nonce: _testNonce,
+    description: description,
+  ),
+  ...extra,
+};
+
+Future<int> _request(
+  PairingInvitation invitation,
+  Map<String, Object> body,
+) async {
+  final client = HttpClient();
+  try {
+    final request = await client.postUrl(invitation.endpoint);
+    request.write(jsonEncode(body));
+    final response = await request.close();
+    await response.drain<void>();
+    return response.statusCode;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<SignalHost> _open(
+  Future<String> Function(String, StreamProfile?) callback,
+) async {
   final host = await SignalHost.open(
     bindAddress: InternetAddress.loopbackIPv4,
     advertisedAddress: '127.0.0.1',

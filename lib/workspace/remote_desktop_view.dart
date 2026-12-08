@@ -1,8 +1,13 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../desktop/stream_diagnostics.dart';
 import 'desktop_controller.dart';
 import 'remote_input_surface.dart';
+import 'stream_settings.dart';
 import 'workspace_panel.dart';
 
 class RemoteDesktopView extends StatelessWidget {
@@ -23,9 +28,7 @@ class RemoteDesktopView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final fullscreen = controller.isFullscreen;
-    final message = status;
     return Focus(
       autofocus: true,
       onKeyEvent: (_, event) {
@@ -35,40 +38,93 @@ class RemoteDesktopView extends StatelessWidget {
         if (event is KeyDownEvent) onFullscreen();
         return KeyEventResult.handled;
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildToolbar(context, fullscreen),
-          if (message != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-              child: WorkspaceMessage(message: message),
-            ),
-          Expanded(
-            child: Padding(
-              padding: fullscreen
-                  ? EdgeInsets.zero
-                  : const EdgeInsets.fromLTRB(18, 8, 18, 0),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(fullscreen ? 0 : 14),
-                child: RemoteInputSurface(controller: controller),
-              ),
-            ),
-          ),
-          if (!fullscreen)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              child: Text(
-                'Щёлкните по кадру, чтобы передать клавиатуру. Ctrl+Shift+F12 вернёт её в приложение.',
-                style: TextStyle(color: colors.onSurfaceVariant),
-              ),
-            ),
-        ],
-      ),
+      child: fullscreen ? _buildFullscreen(context) : _buildWindowed(context),
     );
   }
 
-  Widget _buildToolbar(BuildContext context, bool fullscreen) {
+  Widget _buildFullscreen(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      _buildViewport(message: status),
+      Positioned(
+        top: 0,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: _FullscreenToolbar(
+            actions: _sessionActions(context, fullscreen: true),
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _buildWindowed(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _buildToolbar(context),
+      if (status case final message?)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+          child: WorkspaceMessage(message: message),
+        ),
+      Expanded(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: _buildViewport(),
+          ),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        child: Text(
+          'Щёлкните по кадру, чтобы передать клавиатуру. Ctrl+Shift+F12 вернёт её в приложение.',
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _buildViewport({String? message}) {
+    final diagnostics = controller.showStreamDiagnostics
+        ? controller.streamDiagnostics
+        : null;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        RemoteInputSurface(controller: controller),
+        if (message != null || diagnostics != null)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 12,
+            child: IgnorePointer(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (message != null) ...[
+                    WorkspaceMessage(message: message),
+                    const SizedBox(height: 8),
+                  ],
+                  if (diagnostics != null)
+                    Align(
+                      alignment: AlignmentDirectional.bottomEnd,
+                      child: _DiagnosticsOverlay(diagnostics: diagnostics),
+                    ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildToolbar(BuildContext context) {
     final theme = Theme.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -78,50 +134,168 @@ class RemoteDesktopView extends StatelessWidget {
         ),
       ),
       child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: fullscreen ? 12 : 18,
-          vertical: fullscreen ? 4 : 9,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
         child: Row(
           children: [
             const Icon(Icons.circle, size: 9, color: Color(0xFF7BE0B5)),
             const SizedBox(width: 11),
-            Expanded(
+            const Expanded(
               child: Text(
-                fullscreen
-                    ? 'Удалённый стол · Esc — выход'
-                    : 'Удалённый рабочий стол',
+                'Удалённый рабочий стол',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (controller.hostInvitation != null)
-              TextButton.icon(
-                onPressed: onStopHosting,
-                icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                label: const Text('Остановить приём'),
-              ),
-            IconButton(
-              tooltip: fullscreen
-                  ? 'Выйти из полноэкранного режима'
-                  : 'На весь экран',
-              onPressed: onFullscreen,
-              icon: Icon(
-                fullscreen
-                    ? Icons.fullscreen_exit_rounded
-                    : Icons.fullscreen_rounded,
-              ),
-            ),
-            const SizedBox(width: 6),
-            IconButton(
-              tooltip: 'Завершить сеанс',
-              color: theme.colorScheme.error,
-              onPressed: onDisconnect,
-              icon: const Icon(Icons.link_off_rounded),
-            ),
+            ..._sessionActions(context, fullscreen: false),
           ],
         ),
       ),
     );
   }
+
+  List<Widget> _sessionActions(
+    BuildContext context, {
+    required bool fullscreen,
+  }) => [
+    if (controller.hostInvitation != null)
+      TextButton.icon(
+        onPressed: onStopHosting,
+        icon: const Icon(Icons.stop_circle_outlined, size: 18),
+        label: const Text('Остановить приём'),
+      ),
+    IconButton(
+      tooltip: 'Настройки стрима',
+      onPressed: () => unawaited(showStreamSettings(context, controller)),
+      icon: const Icon(Icons.settings_rounded),
+    ),
+    IconButton(
+      tooltip: fullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран',
+      onPressed: onFullscreen,
+      icon: Icon(
+        fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+      ),
+    ),
+    const SizedBox(width: 6),
+    IconButton(
+      tooltip: 'Завершить сеанс',
+      color: Theme.of(context).colorScheme.error,
+      onPressed: onDisconnect,
+      icon: const Icon(Icons.link_off_rounded),
+    ),
+  ];
+}
+
+class _DiagnosticsOverlay extends StatelessWidget {
+  const _DiagnosticsOverlay({required this.diagnostics});
+
+  final ValueListenable<StreamDiagnostics?> diagnostics;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: diagnostics,
+    builder: (context, sample, _) {
+      if (sample == null) return const SizedBox.shrink();
+      final (
+        width: width,
+        height: height,
+        fps: fps,
+        bitrateMbps: bitrate,
+        jitterMs: jitter,
+        packetLossPercent: loss,
+        roundTripMs: roundTrip,
+        stalled: stalled,
+      ) = sample;
+      final video = [
+        if (width != null && height != null) '$width × $height',
+        if (fps != null) '${fps.toStringAsFixed(0)} FPS',
+        if (bitrate != null) '${_decimal(bitrate)} Мбит/с',
+      ];
+      final network = [
+        if (jitter != null) 'Джиттер ${_decimal(jitter)} мс',
+        if (loss != null) 'Потери ${_decimal(loss)}%',
+        if (roundTrip != null) 'RTT ${roundTrip.toStringAsFixed(0)} мс',
+      ];
+      final warning = switch ((stalled, loss, jitter, roundTrip)) {
+        (true, _, _, _) => 'Задержка кадров',
+        (_, final loss?, _, _) when loss >= 2 => 'Высокие потери пакетов',
+        (_, _, final jitter?, _) when jitter >= 30 => 'Высокий джиттер',
+        (_, _, _, final roundTrip?) when roundTrip >= 150 =>
+          'Высокая задержка сети',
+        _ => null,
+      };
+      if (video.isEmpty && network.isEmpty && warning == null) {
+        return const SizedBox.shrink();
+      }
+
+      final theme = Theme.of(context);
+      return Semantics(
+        container: true,
+        label: 'Статистика стрима',
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface.withValues(alpha: 0.9),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: DefaultTextStyle(
+              style: theme.textTheme.labelSmall!.copyWith(
+                color: theme.colorScheme.onSurface,
+              ),
+              textAlign: TextAlign.end,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (video.isNotEmpty) Text(video.join(' · ')),
+                  if (network.isNotEmpty) Text(network.join(' · ')),
+                  if (warning != null)
+                    Text(
+                      warning,
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  static String _decimal(double value) =>
+      value.toStringAsFixed(1).replaceFirst('.', ',');
+}
+
+class _FullscreenToolbar extends StatefulWidget {
+  const _FullscreenToolbar({required this.actions});
+
+  final List<Widget> actions;
+
+  @override
+  State<_FullscreenToolbar> createState() => _FullscreenToolbarState();
+}
+
+class _FullscreenToolbarState extends State<_FullscreenToolbar> {
+  bool _isOpen = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    hitTestBehavior: HitTestBehavior.opaque,
+    onEnter: (_) => setState(() => _isOpen = true),
+    onExit: (_) => setState(() => _isOpen = false),
+    child: Material(
+      color: Theme.of(context).colorScheme.surface,
+      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(12)),
+      child: _isOpen
+          ? Row(mainAxisSize: MainAxisSize.min, children: widget.actions)
+          : IconButton(
+              tooltip: 'Показать панель сеанса',
+              constraints: const BoxConstraints.tightFor(width: 46, height: 28),
+              padding: EdgeInsets.zero,
+              onPressed: () => setState(() => _isOpen = true),
+              icon: const Icon(Icons.keyboard_arrow_down_rounded),
+            ),
+    ),
+  );
 }

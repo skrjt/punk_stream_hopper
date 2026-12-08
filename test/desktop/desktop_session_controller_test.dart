@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punk_stream_hopper/desktop/desktop_client_session.dart';
 import 'package:punk_stream_hopper/desktop/desktop_session_controller.dart';
+import 'package:punk_stream_hopper/desktop/lan_desktop_platform.dart';
 import 'package:stream_core/stream_core.dart';
+import 'package:stream_lan/stream_lan.dart';
 
 class _Client implements DesktopClientSession {
   final inputs = <String>[];
@@ -44,6 +47,7 @@ class _Platform implements RemoteDesktopPlatform<_Client>, HostGateway {
   Future<_Client> connect(
     PairingInvitation invitation, {
     required void Function() onClosed,
+    StreamProfile? profile,
   }) {
     entered.complete();
     return connection.future;
@@ -55,6 +59,37 @@ class _Platform implements RemoteDesktopPlatform<_Client>, HostGateway {
 
   @override
   Future<void> close() => deviceEvents.close();
+}
+
+class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
+  _LegacyLanPeer() : super(discovery: null);
+
+  bool requestedPairing = false;
+  bool attemptedDirectConnection = false;
+
+  @override
+  Future<MediaDesktopClientSession> connectInvited(
+    PairingInvitation invitation, {
+    required Future<bool> Function(String code) confirm,
+    required VoidCallback onClosed,
+    StreamProfile? profile,
+  }) async {
+    requestedPairing = true;
+    throw const LanPairingException(HttpStatus.notFound);
+  }
+
+  @override
+  Future<MediaDesktopClientSession> connect(
+    PairingInvitation invitation, {
+    required VoidCallback onClosed,
+    StreamProfile? profile,
+  }) async {
+    attemptedDirectConnection = true;
+    throw StateError('Прямое подключение запрещено');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -85,6 +120,31 @@ void main() {
       expect(platform.entered.isCompleted, isFalse);
       expect(controller.statusMessage, isNotNull);
     });
+
+    test(
+      'Подключение по приглашению просит обновить хост при ответе 404',
+      () async {
+        final legacy = _LegacyLanPeer();
+        final client = DesktopSessionController(
+          platform: legacy,
+          fullscreen: (_) async {},
+        );
+        addTearDown(() async {
+          await client.shutdown();
+          client.dispose();
+        });
+
+        await client.connect(invitation, confirm: (_) async => true);
+
+        expect(legacy.requestedPairing, isTrue);
+        expect(legacy.attemptedDirectConnection, isFalse);
+        expect(client.isConnected, isFalse);
+        expect(
+          client.statusMessage,
+          'Обновите Punk Stream Hopper на удалённом ПК для сопряжения с подтверждением',
+        );
+      },
+    );
 
     test(
       'Подключение даёт доступ к состоянию экрана и передаёт ввод',
@@ -118,7 +178,7 @@ void main() {
     );
 
     test('Сообщает об ошибке запуска хоста и сохраняет возможность повторного действия', () async {
-      await controller.startHosting(width: 1920, height: 1080, fps: 30);
+      await controller.startHosting();
 
       expect(controller.hostInvitation, isNull);
       expect(controller.statusMessage, isNotNull);
@@ -127,7 +187,7 @@ void main() {
     test('Клиентская платформа допускает просмотр без разрешения на входящие сеансы', () async {
       platform.hostAvailable = false;
 
-      await controller.startHosting(width: 1920, height: 1080, fps: 30);
+      await controller.startHosting();
 
       expect(controller.hostInvitation, isNull);
       expect(

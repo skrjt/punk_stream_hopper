@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:stream_core/stream_core.dart';
 
 import 'desktop_controller.dart';
+import 'stream_profile_fields.dart';
 import 'workspace_panel.dart';
 
 class PairingDialog extends StatefulWidget {
@@ -24,11 +26,16 @@ class _PairingDialogState extends State<PairingDialog> {
   late final _address = TextEditingController(
     text: widget.device?.address.split(':').first,
   );
+  late bool _useInvitation = widget.device == null;
   bool _isConnecting = false;
+  String? _pairingCode;
+  Completer<bool>? _confirmation;
   String? _errorMessage;
+  StreamProfile? _profile;
 
   @override
   void dispose() {
+    _confirmation?.complete(false);
     _invitation.dispose();
     _address.dispose();
     super.dispose();
@@ -43,24 +50,41 @@ class _PairingDialogState extends State<PairingDialog> {
       content: SizedBox(width: 440, child: _buildFields(context)),
       actions: [
         TextButton(
-          onPressed: _isConnecting ? null : () => Navigator.of(context).pop(),
+          onPressed: _confirmation != null
+              ? _cancelConfirmation
+              : _isConnecting
+              ? null
+              : _close,
           child: const Text('Отмена'),
         ),
-        ValueListenableBuilder(
-          valueListenable: _invitation,
-          builder: (context, value, _) => FilledButton.icon(
-            onPressed: _isConnecting || value.text.trim().isEmpty
-                ? null
-                : () => unawaited(_connect()),
-            icon: _isConnecting
-                ? const SizedBox.square(
-                    dimension: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.arrow_forward_rounded, size: 19),
-            label: Text(_isConnecting ? 'Подключение…' : 'Подключиться'),
+        if (_confirmation != null)
+          FilledButton(
+            onPressed: () => _completeConfirmation(true),
+            child: const Text('Подтвердить'),
+          )
+        else
+          ValueListenableBuilder(
+            valueListenable: _invitation,
+            builder: (context, value, _) => FilledButton.icon(
+              onPressed:
+                  _isConnecting || (_useInvitation && value.text.trim().isEmpty)
+                  ? null
+                  : () => unawaited(_connect()),
+              icon: _isConnecting
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.arrow_forward_rounded, size: 19),
+              label: Text(
+                _isConnecting
+                    ? 'Подключение…'
+                    : _useInvitation
+                    ? 'Подключиться'
+                    : 'Запросить доступ',
+              ),
+            ),
           ),
-        ),
       ],
     ),
   );
@@ -83,44 +107,81 @@ class _PairingDialogState extends State<PairingDialog> {
           ),
           const SizedBox(height: 8),
         ],
-        const Text(
-          'Вставьте одноразовый код с компьютера, на котором включён приём.',
-        ),
-        const SizedBox(height: 17),
-        TextField(
-          controller: _invitation,
-          enabled: !_isConnecting,
-          autofocus: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          minLines: 1,
-          maxLines: 3,
-          textInputAction: TextInputAction.go,
-          onSubmitted: (_) => unawaited(_connect()),
-          decoration: const InputDecoration(
-            labelText: 'Код подключения',
-            hintText: 'punk://…',
-            prefixIcon: Icon(Icons.link_rounded, size: 20),
+        if (_pairingCode case final code?) ...[
+          const Text('Введите этот код на другом ПК.'),
+          const SizedBox(height: 8),
+          SelectableText(code, style: theme.textTheme.headlineSmall),
+          const SizedBox(height: 8),
+          Text(
+            _confirmation == null
+                ? 'Ожидание подтверждения на другом ПК.'
+                : 'Подтвердите сопряжение на этом ПК.',
           ),
-        ),
+        ] else if (_useInvitation) ...[
+          const Text(
+            'Вставьте одноразовый код с компьютера, на котором включён приём.',
+          ),
+          const SizedBox(height: 17),
+          TextField(
+            controller: _invitation,
+            enabled: !_isConnecting,
+            autofocus: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            minLines: 1,
+            maxLines: 3,
+            textInputAction: TextInputAction.go,
+            onSubmitted: (_) => unawaited(_connect()),
+            decoration: const InputDecoration(
+              labelText: 'Код подключения',
+              hintText: 'punk://…',
+              prefixIcon: Icon(Icons.link_rounded, size: 20),
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _address,
+            enabled: !_isConnecting,
+            autocorrect: false,
+            enableSuggestions: false,
+            keyboardType: TextInputType.url,
+            textInputAction: TextInputAction.go,
+            onSubmitted: (_) => unawaited(_connect()),
+            decoration: const InputDecoration(
+              labelText: 'IPv4-адрес (необязательно)',
+              prefixIcon: Icon(Icons.lan_outlined, size: 19),
+              helperText: 'Адрес из кода используется, если поле пустое.',
+            ),
+          ),
+        ] else
+          const Text('На другом ПК нужно ввести код сопряжения.'),
         const SizedBox(height: 14),
-        TextField(
-          controller: _address,
+        StreamProfileFields(
+          key: const ValueKey('connectionStreamProfile'),
+          initialProfile: _profile,
           enabled: !_isConnecting,
-          autocorrect: false,
-          enableSuggestions: false,
-          keyboardType: TextInputType.url,
-          textInputAction: TextInputAction.go,
-          onSubmitted: (_) => unawaited(_connect()),
-          decoration: const InputDecoration(
-            labelText: 'IPv4-адрес (необязательно)',
-            prefixIcon: Icon(Icons.lan_outlined, size: 19),
-            helperText: 'Адрес из кода используется, если поле пустое.',
-          ),
+          onChanged: (profile) => _profile = profile,
         ),
         if (_errorMessage case final message?) ...[
           const SizedBox(height: 12),
           WorkspaceMessage(message: message),
+        ],
+        if (widget.device != null && !_isConnecting) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: () => setState(() {
+                _useInvitation = !_useInvitation;
+                _errorMessage = null;
+              }),
+              child: Text(
+                _useInvitation
+                    ? 'Вернуться к запросу доступа'
+                    : 'Подключиться по приглашению',
+              ),
+            ),
+          ),
         ],
       ],
     );
@@ -128,16 +189,28 @@ class _PairingDialogState extends State<PairingDialog> {
 
   Future<void> _connect() async {
     final invitation = _invitation.text.trim();
-    if (_isConnecting || invitation.isEmpty) return;
+    if (_isConnecting || (_useInvitation && invitation.isEmpty)) return;
     setState(() {
       _isConnecting = true;
       _errorMessage = null;
     });
     try {
-      await widget.controller.connect(_applyAddress(invitation));
+      if (_useInvitation) {
+        await widget.controller.connect(
+          _applyAddress(invitation),
+          profile: _profile,
+          confirm: _confirmPairing,
+        );
+      } else {
+        await widget.controller.connectDiscovered(
+          widget.device!.address,
+          profile: _profile,
+          confirm: _confirmPairing,
+        );
+      }
       if (!mounted) return;
       if (widget.controller.isConnected) {
-        Navigator.of(context).pop();
+        _close();
         return;
       }
       _showError(widget.controller.statusMessage ?? 'Не удалось подключиться');
@@ -145,6 +218,37 @@ class _PairingDialogState extends State<PairingDialog> {
       if (mounted) _showError(error.message);
     } on Exception catch (error) {
       if (mounted) _showError(error.toString());
+    }
+  }
+
+  Future<bool> _confirmPairing(String code) async {
+    if (!mounted || !_isConnecting || _confirmation != null) return false;
+    final confirmation = Completer<bool>();
+    setState(() {
+      _pairingCode = code;
+      _confirmation = confirmation;
+    });
+    return confirmation.future;
+  }
+
+  void _completeConfirmation(bool approved) {
+    final confirmation = _confirmation;
+    if (confirmation == null) return;
+    setState(() => _confirmation = null);
+    confirmation.complete(approved);
+  }
+
+  void _cancelConfirmation() {
+    _completeConfirmation(false);
+    _close();
+  }
+
+  void _close() {
+    final route = ModalRoute.of(context);
+    if (route?.isCurrent ?? false) {
+      Navigator.of(context).pop();
+    } else if (route != null && route.isActive) {
+      route.navigator?.removeRoute(route);
     }
   }
 
@@ -165,8 +269,12 @@ class _PairingDialogState extends State<PairingDialog> {
     return uri.replace(host: address).toString();
   }
 
-  void _showError(String message) => setState(() {
-    _isConnecting = false;
-    _errorMessage = message;
-  });
+  void _showError(String message) {
+    _completeConfirmation(false);
+    setState(() {
+      _isConnecting = false;
+      _pairingCode = null;
+      _errorMessage = message;
+    });
+  }
 }

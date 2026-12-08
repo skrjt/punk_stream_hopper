@@ -4,6 +4,7 @@ publish_to: none
 environment:
   sdk: ^3.14.2
 dependencies:
+  cryptography: ^2.9.0
   stream_core:
     path: ../stream_core
 dev_dependencies:

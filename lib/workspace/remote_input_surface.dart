@@ -62,21 +62,17 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
       );
     }
 
-    final surface = ColoredBox(
-      color: const Color(0xFF08070D),
-      child: _controller.buildSurface(),
+    final surface = LayoutBuilder(
+      builder: (context, constraints) =>
+          _buildInputTarget(constraints.biggest, _controller.buildSurface()),
     );
     return ColoredBox(
       color: const Color(0xFF08070D),
-      child: Center(
-        child: AspectRatio(
-          aspectRatio: aspectRatio,
-          child: LayoutBuilder(
-            builder: (context, constraints) =>
-                _buildInputTarget(constraints.biggest, surface),
-          ),
-        ),
-      ),
+      child: _controller.isFullscreen
+          ? surface
+          : Center(
+              child: AspectRatio(aspectRatio: aspectRatio, child: surface),
+            ),
     );
   }
 

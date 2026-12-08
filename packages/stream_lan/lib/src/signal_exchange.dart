@@ -5,16 +5,30 @@ import 'dart:math';
 
 import 'package:stream_core/stream_core.dart';
 
+import 'lan_pairing.dart';
+
+typedef LanPairingConfiguration = ({
+  String deviceId,
+  String deviceName,
+  LanTrustedPeer? Function(String id) findTrusted,
+  Future<void> Function(LanTrustedPeer peer) saveTrusted,
+  Future<bool> Function(LanPairingRequest request) approve,
+});
+
 /// Локальный обмен параметрами сеанса с подтверждённым участником
 final class SignalHost {
-  SignalHost._(this._server, this.invitation, this._onOffer);
+  SignalHost._(this._server, this._invitation, this._onOffer);
 
   final HttpServer _server;
-  final Future<String> Function(String) _onOffer;
+  final Future<String> Function(String offer, StreamProfile? profile) _onOffer;
 
-  /// Активное приглашение
-  final PairingInvitation invitation;
+  /// Приглашение для UI. При сопряжении оно только открывает запрос доступа.
+  PairingInvitation get invitation => _manualInvitation ?? _invitation;
 
+  PairingInvitation _invitation;
+  PairingInvitation? _manualInvitation;
+  LanPairingHost? _pairing;
+  bool _closed = false;
   _InvitationState _invitationState = .available;
   int _pendingRequests = 0;
 
@@ -22,7 +36,9 @@ final class SignalHost {
   static Future<SignalHost> open({
     required InternetAddress bindAddress,
     required String advertisedAddress,
-    required Future<String> Function(String) onOffer,
+    required Future<String> Function(String offer, StreamProfile? profile)
+    onOffer,
+    LanPairingConfiguration? pairing,
   }) async {
     final server = await HttpServer.bind(bindAddress, 0);
     try {
@@ -31,6 +47,20 @@ final class SignalHost {
         port: server.port,
       );
       final host = SignalHost._(server, invitation, onOffer);
+      if (pairing != null) {
+        host._manualInvitation = host._newInvitation();
+        host._pairing = LanPairingHost(
+          invitation: () => host._invitation,
+          manualInvitation: () => host.invitation,
+          isAvailable: () =>
+              !host._closed && host._invitationState == .available,
+          deviceId: pairing.deviceId,
+          deviceName: pairing.deviceName,
+          findTrusted: pairing.findTrusted,
+          saveTrusted: pairing.saveTrusted,
+          approve: pairing.approve,
+        );
+      }
       server.listen(host._handleRequest);
       return host;
     } catch (_) {
@@ -41,10 +71,31 @@ final class SignalHost {
 
   /// Закрывает сервер и активные HTTP-соединения
   Future<void> close() async {
+    _closed = true;
+    await _pairing?.close();
     await _server.close(force: true);
   }
 
+  /// После завершения сеанса готовит новое одноразовое приглашение на том же порту.
+  bool rearm() {
+    if (_closed || _invitationState != .used) return false;
+    _invitation = _newInvitation();
+    if (_manualInvitation != null) _manualInvitation = _newInvitation();
+    _invitationState = .available;
+    return true;
+  }
+
+  PairingInvitation _newInvitation() => PairingInvitation.create(
+    address: _invitation.endpoint.host,
+    port: _invitation.endpoint.port,
+  );
+
   Future<void> _handleRequest(HttpRequest request) async {
+    if (_pairing case final pairing?
+        when request.uri.path == LanPairingHost.path) {
+      await pairing.handle(request);
+      return;
+    }
     final response = request.response;
     response.persistentConnection = false;
     if (_pendingRequests >= _maxPendingRequests) {
@@ -81,7 +132,7 @@ final class SignalHost {
 
   Future<void> _acceptOffer(HttpRequest request) async {
     if (request.method != 'POST' ||
-        request.uri.path != invitation.endpoint.path ||
+        request.uri.path != _invitation.endpoint.path ||
         request.uri.hasQuery) {
       throw const SignalException(HttpStatus.notFound);
     }
@@ -90,13 +141,14 @@ final class SignalHost {
     }
     final message = await _readObject(request);
     if (message
-        case {
-          'nonce': final String nonce,
-          'description': final String offer,
-          'proof': final String proof,
-        }
+        case final Map<String, Object?> fields &&
+            {
+              'nonce': final String nonce,
+              'description': final String offer,
+              'proof': final String proof,
+            }
         when _noncePattern.hasMatch(nonce) && offer.isNotEmpty) {
-      if (!invitation.verifies(
+      if (!_invitation.verifies(
         signature: proof,
         role: 'offer',
         nonce: nonce,
@@ -107,10 +159,11 @@ final class SignalHost {
       if (_invitationState != .available) {
         throw const SignalException(HttpStatus.conflict);
       }
+      final profile = _verifiedProfile(fields, nonce, offer);
       _invitationState = .negotiating;
       final String answer;
       try {
-        answer = await _onOffer(offer);
+        answer = await _onOffer(offer, profile);
       } catch (_) {
         _invitationState = .available;
         rethrow;
@@ -120,7 +173,7 @@ final class SignalHost {
       request.response.write(
         jsonEncode({
           'description': answer,
-          'proof': invitation.sign(
+          'proof': _invitation.sign(
             role: 'answer',
             nonce: nonce,
             description: answer,
@@ -130,6 +183,35 @@ final class SignalHost {
       return;
     }
     throw const SignalException(HttpStatus.badRequest);
+  }
+
+  StreamProfile? _verifiedProfile(
+    Map<String, Object?> fields,
+    String nonce,
+    String offer,
+  ) {
+    if (!fields.containsKey('profile') && !fields.containsKey('profileProof')) {
+      return null;
+    }
+    if (fields['profile'] case [
+      final int width,
+      final int height,
+      final int fps,
+    ]) {
+      final profile = (width: width, height: height, fps: fps);
+      _validateProfile(profile);
+      if (fields['profileProof'] case final String proof
+          when _invitation.verifies(
+            signature: proof,
+            role: 'profile',
+            nonce: nonce,
+            description: jsonEncode([offer, fields['profile']]),
+          )) {
+        return profile;
+      }
+      throw const SignalException(HttpStatus.forbidden);
+    }
+    throw const FormatException('Некорректные параметры потока');
   }
 }
 
@@ -145,7 +227,12 @@ enum _InvitationState {
 }
 
 /// Получает подписанный хостом ответ на предложение WebRTC
-Future<String> signalOffer(PairingInvitation invitation, String offer) async {
+Future<String> signalOffer(
+  PairingInvitation invitation,
+  String offer, {
+  StreamProfile? profile,
+}) async {
+  if (profile != null) _validateProfile(profile);
   final client = HttpClient();
   client.connectionTimeout = const Duration(seconds: 5);
   client.findProxy = (_) => 'DIRECT';
@@ -154,6 +241,7 @@ Future<String> signalOffer(PairingInvitation invitation, String offer) async {
       client,
       invitation,
       offer,
+      profile,
     ).timeout(const Duration(seconds: 20));
   } finally {
     client.close(force: true);
@@ -181,10 +269,25 @@ const _maxPendingRequests = 4;
 const _receiveTimeout = Duration(seconds: 5);
 final _noncePattern = RegExp(r'^[A-Za-z0-9_-]{22}$');
 
+void _validateProfile(StreamProfile profile) {
+  final (:width, :height, :fps) = profile;
+  if (width < 2 ||
+      width > 3840 ||
+      width.isOdd ||
+      height < 2 ||
+      height > 2160 ||
+      height.isOdd ||
+      fps < 1 ||
+      fps > 60) {
+    throw const FormatException('Некорректные параметры потока');
+  }
+}
+
 Future<String> _exchange(
   HttpClient client,
   PairingInvitation invitation,
   String offer,
+  StreamProfile? profile,
 ) async {
   final random = Random.secure();
   final nonce = base64Url
@@ -193,11 +296,22 @@ Future<String> _exchange(
   final request = await client.postUrl(invitation.endpoint);
   request.followRedirects = false;
   request.headers.contentType = ContentType.json;
+  final dimensions = profile == null
+      ? null
+      : [profile.width, profile.height, profile.fps];
   request.write(
     jsonEncode({
       'nonce': nonce,
       'description': offer,
       'proof': invitation.sign(role: 'offer', nonce: nonce, description: offer),
+      if (dimensions != null) ...{
+        'profile': dimensions,
+        'profileProof': invitation.sign(
+          role: 'profile',
+          nonce: nonce,
+          description: jsonEncode([offer, dimensions]),
+        ),
+      },
     }),
   );
   final response = await request.close();

@@ -76,6 +76,46 @@ void main() {
     });
 
     test(
+      'Передаёт хранилище доверия в Windows для шифрования и чтения',
+      () async {
+        const scope = 'trust-state';
+        final plaintext = Uint8List.fromList([1, 2, 3]);
+        final ciphertext = Uint8List.fromList([100, 101, 102, 103]);
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return call.method == 'protectTrustState' ? ciphertext : plaintext;
+        });
+
+        expect(await controls.protectTrustState(scope, plaintext), ciphertext);
+        expect(
+          await controls.unprotectTrustState(scope, ciphertext),
+          plaintext,
+        );
+        expect(calls.map((call) => call.method), [
+          'protectTrustState',
+          'unprotectTrustState',
+        ]);
+        expect(calls.map((call) => call.arguments), [
+          {'scope': scope, 'data': plaintext},
+          {'scope': scope, 'data': ciphertext},
+        ]);
+      },
+    );
+
+    test('Отклоняет пустой ответ от защиты хранилища доверия', () async {
+      await expectLater(
+        controls.protectTrustState('trust-state', Uint8List.fromList([1])),
+        throwsA(
+          isA<PlatformException>().having(
+            (error) => error.code,
+            'code',
+            'windows_trust_protection',
+          ),
+        ),
+      );
+    });
+
+    test(
       'Закрепляет захваченный дисплей по имени, индексу и размеру',
       () async {
         const deviceName = r'\\.\DISPLAY2';

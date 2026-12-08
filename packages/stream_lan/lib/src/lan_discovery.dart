@@ -1,40 +1,131 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'lan_directory.dart';
 
+/// Интерфейс и IPv4-адрес для объявления и прямого подключения к хосту.
+typedef LanInterface = ({NetworkInterface network, InternetAddress address});
+
+/// Выбирает локальный IPv4, отдавая предпочтение физическому адаптеру.
+Future<LanInterface?> preferredLanInterface() async {
+  final interfaces = await NetworkInterface.list(
+    type: InternetAddressType.IPv4,
+    includeLinkLocal: true,
+  );
+  final candidates = [
+    for (final network in interfaces)
+      for (final address in network.addresses)
+        if (_isLanAddress(address.address))
+          (network: network, address: address),
+  ];
+  candidates.sort(
+    (left, right) => _addressPriority(left).compareTo(_addressPriority(right)),
+  );
+  return candidates.firstOrNull;
+}
+
+bool _isLanAddress(String address) =>
+    address.startsWith('192.168.') ||
+    address.startsWith('10.') ||
+    address.startsWith('169.254.') ||
+    RegExp(r'^172\.(1[6-9]|2[0-9]|3[01])\.').hasMatch(address);
+
+int _addressPriority(LanInterface candidate) {
+  if (candidate.address.isLinkLocal) return 2;
+  if (RegExp(
+    r'vpn|virtual|vethernet|wsl|docker|tunnel|^utun',
+    caseSensitive: false,
+  ).hasMatch(candidate.network.name)) {
+    return 1;
+  }
+  return 0;
+}
+
 /// Обнаружение устройств по объявлениям в одном сегменте локальной сети
 final class LanDiscovery {
-  LanDiscovery._(this._socket) {
-    _events = _socket.listen(_onEvent, onError: _devices.addError);
+  LanDiscovery._(this._receiver, this._multicastSender, this._broadcastSender) {
+    _events = _receiver.listen(_onEvent, onError: _devices.addError);
     _heartbeat = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
   static const _port = 37457;
   static final _group = InternetAddress('239.255.84.71');
+  static final _broadcast = InternetAddress('255.255.255.255');
+  static final _random = Random.secure();
 
-  final RawDatagramSocket _socket;
+  final RawDatagramSocket _receiver;
+  final RawDatagramSocket? _multicastSender;
+  final RawDatagramSocket? _broadcastSender;
   final _directory = LanDirectory();
   final _devices = StreamController<List<LanDevice>>();
   late final StreamSubscription<RawSocketEvent> _events;
   late final Timer _heartbeat;
-  Uint8List? _announcement;
-  String? _ownAddress;
+  ({String address, int port, String presence, Uint8List packet})?
+  _announcement;
+  var _sendFailed = false;
+  var _closed = false;
 
-  /// Запускает обнаружение, позволяя нескольким процессам слушать один порт
-  static Future<LanDiscovery> start() async {
-    final socket = await RawDatagramSocket.bind(
+  /// Слушает общий порт, а отправку ведёт через отдельные сокеты.
+  static Future<LanDiscovery> start({LanInterface? interface}) async {
+    final preferred =
+        interface ??
+        await preferredLanInterface().onError<SocketException>((_, _) => null);
+    final receiver = await RawDatagramSocket.bind(
       InternetAddress.anyIPv4,
       _port,
       reuseAddress: true,
+      reusePort: Platform.isMacOS,
     );
+    RawDatagramSocket? multicastSender;
     try {
-      socket.multicastHops = 1;
-      socket.joinMulticast(_group);
-      return LanDiscovery._(socket);
+      try {
+        receiver.joinMulticast(_group, preferred?.network);
+      } on SocketException {
+        // Этот сокет уже может принимать широковещательные пакеты.
+      }
+      final address = preferred?.address ?? InternetAddress.anyIPv4;
+      multicastSender = await _openSender(address, (socket) {
+        socket.multicastHops = 1;
+        if (preferred == null) return;
+        socket.setRawOption(
+          RawSocketOption(
+            RawSocketOption.levelIPv4,
+            RawSocketOption.IPv4MulticastInterface,
+            preferred.address.rawAddress,
+          ),
+        );
+      });
+      final broadcastSender = await _openSender(address, (socket) {
+        socket.broadcastEnabled = true;
+      });
+      return LanDiscovery._(receiver, multicastSender, broadcastSender);
     } catch (_) {
-      socket.close();
+      multicastSender?.close();
+      receiver.close();
+      rethrow;
+    }
+  }
+
+  static Future<RawDatagramSocket?> _openSender(
+    InternetAddress address,
+    void Function(RawDatagramSocket) configure,
+  ) async {
+    RawDatagramSocket? socket;
+    try {
+      socket = await RawDatagramSocket.bind(address, 0);
+      configure(socket);
+      socket.readEventsEnabled = false;
+      socket.writeEventsEnabled = false;
+      return socket;
+    } on SocketException {
+      socket?.close();
+      return address == InternetAddress.anyIPv4
+          ? null
+          : _openSender(InternetAddress.anyIPv4, configure);
+    } catch (_) {
+      socket?.close();
       rethrow;
     }
   }
@@ -42,54 +133,119 @@ final class LanDiscovery {
   /// Снимки видимых хостов; для одного подписчика
   Stream<List<LanDevice>> get devices => _devices.stream;
 
+  String? deviceIdFor(String address) =>
+      _directory.deviceIdFor(address, DateTime.now());
+
   /// Объявляет доступность хоста на указанном адресе
   void advertise({
     required String name,
     required String address,
     required int port,
+    String? deviceId,
   }) {
-    _ownAddress = '$address:$port';
-    _announcement = LanDirectory.announce(name, port);
+    if (_closed) return;
+    final previous = _announcement;
+    final sameEndpoint = previous?.address == address && previous?.port == port;
+    if (!sameEndpoint) stopAdvertising();
+    final presence = sameEndpoint
+        ? previous!.presence
+        : List.generate(
+            8,
+            (_) => _random.nextInt(256),
+          ).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    _announcement = (
+      address: address,
+      port: port,
+      presence: presence,
+      packet: LanDirectory.announce(
+        name,
+        port,
+        presence: presence,
+        deviceId: deviceId,
+      ),
+    );
     _refresh();
   }
 
   /// Снимает локальное объявление с публикации
   void stopAdvertising() {
-    _ownAddress = null;
+    final announcement = _announcement;
+    if (announcement == null) return;
     _announcement = null;
+    final now = DateTime.now();
+    final packet = LanDirectory.withdraw(
+      announcement.port,
+      presence: announcement.presence,
+    );
+    _directory.observe(packet, announcement.address, now);
+    _send(packet);
+    _publish(now);
   }
 
-  /// Останавливает объявления и закрывает сокет
+  /// Отзывает объявление и закрывает сокеты.
   Future<void> close() async {
+    if (_closed) return;
+    stopAdvertising();
+    _closed = true;
     _heartbeat.cancel();
-    _socket.close();
+    _receiver.close();
+    _multicastSender?.close();
+    _broadcastSender?.close();
     await _events.cancel();
     // Поток может закрываться до появления первого подписчика
     unawaited(_devices.close());
   }
 
   void _onEvent(RawSocketEvent event) {
-    if (event != RawSocketEvent.read) return;
+    if (_closed || event != RawSocketEvent.read) return;
     final now = DateTime.now();
     for (
-      var packet = _socket.receive();
+      var packet = _receiver.receive();
       packet != null;
-      packet = _socket.receive()
+      packet = _receiver.receive()
     ) {
       _directory.observe(packet.data, packet.address.address, now);
     }
-    _devices.add(_directory.visible(now, ownAddress: _ownAddress));
+    _publish(now);
   }
 
   void _refresh() {
+    if (_announcement case final announcement?) _send(announcement.packet);
+    _publish(DateTime.now());
+  }
+
+  void _publish(DateTime now) {
     final announcement = _announcement;
-    if (announcement != null) {
-      try {
-        _socket.send(announcement, _group, _port);
-      } on SocketException catch (error, stackTrace) {
-        _devices.addError(error, stackTrace);
-      }
+    _devices.add(
+      _directory.visible(
+        now,
+        ownAddress: announcement == null
+            ? null
+            : '${announcement.address}:${announcement.port}',
+      ),
+    );
+  }
+
+  void _send(Uint8List packet) {
+    // На разных сетях может быть доступен только один из способов доставки.
+    final multicastError = _trySend(_multicastSender, packet, _group);
+    final broadcastError = _trySend(_broadcastSender, packet, _broadcast);
+    final failed = multicastError != null && broadcastError != null;
+    if (failed && !_sendFailed) _devices.addError(multicastError);
+    _sendFailed = failed;
+  }
+
+  SocketException? _trySend(
+    RawDatagramSocket? sender,
+    Uint8List packet,
+    InternetAddress destination,
+  ) {
+    try {
+      if (sender?.send(packet, destination, _port) == packet.length)
+        return null;
+      return const SocketException('Не удалось отправить объявление хоста');
+    } on SocketException catch (error) {
+      return error;
     }
-    _devices.add(_directory.visible(DateTime.now(), ownAddress: _ownAddress));
   }
 }

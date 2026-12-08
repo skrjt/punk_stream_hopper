@@ -30,6 +30,15 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Включить приём'));
+      final showInvitation = find.text('Показать приглашение');
+      for (
+        var attempt = 0;
+        attempt < 30 && showInvitation.evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(showInvitation);
       final invitation = find.text('Приглашение для подключения');
       for (
         var attempt = 0;

@@ -3,6 +3,12 @@ import 'pairing_invitation.dart';
 /// Целевые размеры и частота кадров при захвате экрана
 typedef StreamProfile = ({int width, int height, int fps});
 
+const StreamProfile automaticStreamProfile = (
+  width: 3840,
+  height: 2160,
+  fps: 60,
+);
+
 /// Устройство, объявившее адрес в локальной сети
 typedef DiscoveredPeer = ({String name, String address});
 
@@ -23,6 +29,7 @@ abstract interface class RemoteDesktopPlatform<T extends ClientSession> {
   Future<T> connect(
     PairingInvitation invitation, {
     required void Function() onClosed,
+    StreamProfile? profile,
   });
 
   /// Прекращает обнаружение и закрывает собственные ресурсы

@@ -1,0 +1,369 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:stream_core/stream_core.dart';
+import 'package:stream_lan/stream_lan.dart';
+import 'package:synchronized/synchronized.dart';
+
+import '../media/desktop_media.dart';
+import 'desktop_client_session.dart';
+import 'host_display.dart';
+import 'install_trust_store.dart';
+import 'stream_diagnostics.dart';
+
+/// Общий жизненный цикл LAN-сеанса для платформ с захватом рабочего стола.
+abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
+    implements RemoteDesktopPlatform<T>, HostGateway {
+  LanDesktopPlatform({required this._discovery, this._trust});
+
+  final LanDiscovery? _discovery;
+  final InstallTrustStore? _trust;
+
+  @override
+  String get localName => Platform.localHostname;
+
+  @override
+  Stream<List<DiscoveredPeer>> get devices =>
+      _discovery?.devices ?? const Stream.empty();
+
+  @override
+  HostGateway get host => this;
+
+  /// Выбирает источник захвата и привязывает ввод к той же геометрии.
+  Future<ScreenCaptureSource> pinInputTarget(StreamProfile profile);
+
+  Future<void> applyInput(RemoteInput input);
+
+  /// Освобождает ввод и сбрасывает привязку к экрану, в том числе после ошибки.
+  Future<void> clearInputTarget();
+
+  T createClient(MediaClientSession session);
+
+  @override
+  Future<HostSession> startHosting(StreamProfile profile) => openHost(profile);
+
+  Future<HostSession> startDiscoverableHosting({
+    required HostDisplay display,
+    required Future<bool> Function(LanPairingRequest) approve,
+    required VoidCallback onInvitationChanged,
+  }) => openHost(
+    automaticStreamProfile,
+    approve: approve,
+    onInvitationChanged: onInvitationChanged,
+  );
+
+  @protected
+  Future<HostSession> openHost(
+    StreamProfile profile, {
+    Future<void> Function()? prepare,
+    Future<void> Function()? releaseDisplay,
+    Stream<void>? targetLost,
+    Future<bool> Function(LanPairingRequest)? approve,
+    VoidCallback? onInvitationChanged,
+    Future<ScreenCaptureSource> Function(StreamProfile)? pinTarget,
+  }) async {
+    await prepare?.call();
+    final trust = _trust;
+    final host = _LanHostSession(
+      this,
+      _discovery,
+      releaseDisplay,
+      onInvitationChanged,
+      pinTarget ?? pinInputTarget,
+      trust?.deviceId,
+    );
+    try {
+      final interface = await preferredLanInterface();
+      final address =
+          (interface?.address ?? InternetAddress.loopbackIPv4).address;
+      host.signaling = await SignalHost.open(
+        bindAddress: InternetAddress.anyIPv4,
+        advertisedAddress: address,
+        pairing: trust == null || approve == null
+            ? null
+            : (
+                deviceId: trust.deviceId,
+                deviceName: localName,
+                findTrusted: trust.find,
+                saveTrusted: trust.remember,
+                approve: approve,
+              ),
+        onOffer: (offer, requested) =>
+            host.acceptOffer(offer, requested ?? profile),
+      );
+    } catch (_) {
+      await releaseDisplay?.call();
+      rethrow;
+    }
+    host.watchTarget(targetLost);
+    host.advertise();
+    return host;
+  }
+
+  @override
+  Future<T> connect(
+    PairingInvitation invitation, {
+    required void Function() onClosed,
+    StreamProfile? profile,
+  }) async {
+    final session = await const DesktopMedia().openClient(onClosed: onClosed);
+    try {
+      final answer = await signalOffer(
+        invitation,
+        session.offer,
+        profile: profile,
+      );
+      await session.complete(answer);
+      await session.waitUntilReady();
+      return createClient(session);
+    } catch (_) {
+      await session.close();
+      rethrow;
+    }
+  }
+
+  Future<T> connectDiscovered(
+    String endpoint, {
+    StreamProfile? profile,
+    required Future<bool> Function(String code) confirm,
+    required VoidCallback onClosed,
+  }) async {
+    final address = Uri.tryParse('http://$endpoint');
+    if (address == null ||
+        !address.hasPort ||
+        address.path.isNotEmpty ||
+        address.userInfo.isNotEmpty ||
+        address.hasQuery ||
+        address.hasFragment) {
+      throw const FormatException('Некорректный адрес устройства');
+    }
+    return _connectPaired(
+      address: address.host,
+      port: address.port,
+      confirm: confirm,
+      trustedPeer: _trustedPeerAt(endpoint),
+      onClosed: onClosed,
+      profile: profile,
+    );
+  }
+
+  Future<T> connectInvited(
+    PairingInvitation invitation, {
+    required Future<bool> Function(String code) confirm,
+    required VoidCallback onClosed,
+    StreamProfile? profile,
+  }) => _connectPaired(
+    address: invitation.endpoint.host,
+    port: invitation.endpoint.port,
+    confirm: confirm,
+    trustedPeer: _trustedPeerAt(invitation.endpoint.authority),
+    manualInvitation: invitation,
+    onClosed: onClosed,
+    profile: profile,
+  );
+
+  Future<T> _connectPaired({
+    required String address,
+    required int port,
+    required Future<bool> Function(String code) confirm,
+    required LanTrustedPeer? trustedPeer,
+    PairingInvitation? manualInvitation,
+    required VoidCallback onClosed,
+    StreamProfile? profile,
+  }) async {
+    final trust = _trust;
+    if (trust == null) throw StateError('Сопряжение недоступно');
+    final ticket = await requestLanPairing(
+      address: address,
+      port: port,
+      name: localName,
+      deviceId: trust.deviceId,
+      confirm: confirm,
+      trustedPeer: trustedPeer,
+      manualInvitation: manualInvitation,
+      saveTrusted: trust.remember,
+    );
+    return connect(ticket, onClosed: onClosed, profile: profile);
+  }
+
+  bool isTrustedDiscovered(String endpoint) => _trustedPeerAt(endpoint) != null;
+
+  String? get trustStorageMessage => _trust?.isPersistent == false
+      ? 'Защищённое хранилище недоступно. Доверие сохранится до выхода.'
+      : null;
+
+  LanTrustedPeer? _trustedPeerAt(String endpoint) {
+    final id = _discovery?.deviceIdFor(endpoint);
+    return id == null ? null : _trust?.find(id);
+  }
+
+  @override
+  Future<void> close() async => _discovery?.close();
+}
+
+/// Просмотр рабочего стола и доступ к нативной поверхности видеодорожки.
+class MediaDesktopClientSession implements DesktopClientSession {
+  MediaDesktopClientSession(this.media);
+
+  final MediaClientSession media;
+
+  @override
+  ValueListenable<double?> get aspectRatioChanges => media.aspectRatioChanges;
+
+  ValueListenable<StreamDiagnostics?> get streamDiagnostics =>
+      media.streamDiagnostics;
+
+  Future<StreamProfile> updateStreamProfile(StreamProfile profile) =>
+      media.updateStreamProfile(profile);
+
+  @override
+  Widget buildSurface() => media.buildSurface();
+
+  @override
+  void sendInput(RemoteInput input) => media.sendInput(input.encode());
+
+  @override
+  Future<void> close() => media.close();
+}
+
+final class _LanHostSession implements HostSession {
+  _LanHostSession(
+    this._platform,
+    this._discovery,
+    this._releaseDisplay,
+    this._onInvitationChanged,
+    this._pinTarget,
+    this._deviceId,
+  );
+
+  final LanDesktopPlatform<MediaDesktopClientSession> _platform;
+  final LanDiscovery? _discovery;
+  final Future<void> Function()? _releaseDisplay;
+  final VoidCallback? _onInvitationChanged;
+  final Future<ScreenCaptureSource> Function(StreamProfile) _pinTarget;
+  final String? _deviceId;
+  final _lifecycle = Lock();
+  final _inputQueue = Lock();
+
+  late final SignalHost signaling;
+  StreamSubscription<void>? _targetChanges;
+  MediaHostSession? _active;
+  Future<void>? _closing;
+  bool _acceptInput = false;
+
+  @override
+  PairingInvitation get invitation => signaling.invitation;
+
+  void advertise() => _discovery?.advertise(
+    name: _platform.localName,
+    address: invitation.endpoint.host,
+    port: invitation.endpoint.port,
+    deviceId: _deviceId,
+  );
+
+  @override
+  Future<void> close() => _closing ??= _close();
+
+  void watchTarget(Stream<void>? events) {
+    _targetChanges = events?.listen(
+      (_) => _connectionLost(),
+      onError: (Object error, StackTrace stack) => _connectionLost(),
+    );
+  }
+
+  Future<void> _close() async {
+    _acceptInput = false;
+    _discovery?.stopAdvertising();
+    try {
+      await Future.wait([
+        signaling.close(),
+        if (_targetChanges case final changes?) changes.cancel(),
+      ]);
+    } finally {
+      await _lifecycle.synchronized(_closePeer);
+    }
+  }
+
+  Future<String> acceptOffer(String offer, StreamProfile profile) =>
+      _lifecycle.synchronized(() async {
+        if (_closing != null) throw StateError('Трансляция завершена');
+        try {
+          final display = await _pinTarget(profile);
+          final session = await DesktopMedia(screen: display).accept(
+            offer,
+            width: profile.width,
+            height: profile.height,
+            fps: profile.fps,
+            onInput: _onInput,
+            onClosed: _connectionLost,
+          );
+          if (_closing != null) {
+            await session.close();
+            throw StateError('Трансляция завершена');
+          }
+          _active = session;
+          _acceptInput = true;
+          return session.answer;
+        } catch (_) {
+          try {
+            await _platform.clearInputTarget();
+          } finally {
+            await _releaseDisplay?.call();
+          }
+          rethrow;
+        }
+      });
+
+  void _connectionLost() {
+    _acceptInput = false;
+    _observe(_lifecycle.synchronized(_closePeer));
+  }
+
+  Future<void> _closePeer() async {
+    _acceptInput = false;
+    final session = _active;
+    _active = null;
+    if (session == null) return;
+    try {
+      await _inputQueue.synchronized(_platform.clearInputTarget);
+    } finally {
+      try {
+        await session.close();
+      } finally {
+        await _releaseDisplay?.call();
+      }
+    }
+    if (_closing == null && signaling.rearm()) {
+      advertise();
+      _onInvitationChanged?.call();
+    }
+  }
+
+  void _onInput(String payload) {
+    final input = RemoteInput.decode(payload);
+    if (!_acceptInput || input == null) return;
+    _observe(
+      _inputQueue.synchronized(() async {
+        if (!_acceptInput) return;
+        try {
+          await _platform.applyInput(input);
+        } catch (_) {
+          _connectionLost();
+          rethrow;
+        }
+      }),
+    );
+  }
+
+  void _observe(Future<void> operation) {
+    unawaited(
+      operation.catchError((Object error, StackTrace stackTrace) {
+        stderr.writeln(
+          'Операция удалённого ввода завершилась ошибкой (${error.runtimeType})\n$stackTrace',
+        );
+      }),
+    );
+  }
+}

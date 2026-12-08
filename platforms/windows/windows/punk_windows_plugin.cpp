@@ -1,14 +1,18 @@
 #include "include/punk_windows/punk_windows_plugin.h"
 
+#include <windows.h>
+#include <dpapi.h>
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cwchar>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "desktop_input.h"
 #include "fullscreen_window.h"
@@ -133,6 +137,60 @@ void InvalidArguments(MethodResult<EncodableValue>& result) {
   result.Error("invalid_arguments", "Некорректные параметры команды Windows");
 }
 
+constexpr std::size_t kMaxTrustBytes = 1024 * 1024;
+constexpr std::size_t kMaxProtectedTrustBytes = kMaxTrustBytes + 64 * 1024;
+constexpr std::size_t kMaxTrustScopeBytes = 256;
+
+struct TrustOutput {
+  DATA_BLOB blob{};
+
+  ~TrustOutput() {
+    if (blob.pbData) {
+      SecureZeroMemory(blob.pbData, blob.cbData);
+      LocalFree(blob.pbData);
+    }
+  }
+};
+
+void HandleTrustState(bool protect, const EncodableMap* arguments,
+                      MethodResult<EncodableValue>& result) {
+  const auto* scope = Field<std::string>(arguments, "scope");
+  const auto* data = Field<std::vector<std::uint8_t>>(arguments, "data");
+  const std::size_t input_limit =
+      protect ? kMaxTrustBytes : kMaxProtectedTrustBytes;
+  if (!scope || scope->empty() || scope->size() > kMaxTrustScopeBytes ||
+      !data || data->empty() || data->size() > input_limit) {
+    return InvalidArguments(result);
+  }
+
+  std::string entropy = "Punk Stream Hopper trust:";
+  entropy += *scope;
+  DATA_BLOB input{
+      static_cast<DWORD>(data->size()),
+      const_cast<BYTE*>(data->data()),
+  };
+  DATA_BLOB binding{
+      static_cast<DWORD>(entropy.size()),
+      reinterpret_cast<BYTE*>(entropy.data()),
+  };
+  TrustOutput output;
+  const BOOL success = protect
+      ? CryptProtectData(&input, nullptr, &binding, nullptr, nullptr,
+                         CRYPTPROTECT_UI_FORBIDDEN, &output.blob)
+      : CryptUnprotectData(&input, nullptr, &binding, nullptr, nullptr,
+                           CRYPTPROTECT_UI_FORBIDDEN, &output.blob);
+  const std::size_t output_limit =
+      protect ? kMaxProtectedTrustBytes : kMaxTrustBytes;
+  if (!success || !output.blob.pbData || !output.blob.cbData ||
+      output.blob.cbData > output_limit) {
+    result.Error("windows_trust_protection",
+                 "Windows не смогла обработать хранилище доверия");
+    return;
+  }
+  result.Success(EncodableValue(std::vector<std::uint8_t>(
+      output.blob.pbData, output.blob.pbData + output.blob.cbData)));
+}
+
 void DisplayChanged(MethodResult<EncodableValue>& result) {
   result.Error("windows_display_changed", "Основной дисплей Windows изменился");
 }
@@ -159,7 +217,9 @@ class PunkWindowsPlugin : public flutter::Plugin {
                                 ? std::get_if<EncodableMap>(call.arguments())
                                 : nullptr;
     const auto& method = call.method_name();
-    if (method == "move" || method == "button") {
+    if (method == "protectTrustState" || method == "unprotectTrustState") {
+      HandleTrustState(method == "protectTrustState", arguments, result);
+    } else if (method == "move" || method == "button") {
       HandlePointer(method, arguments, result);
     } else if (method == "scroll") {
       const auto* dx = Field<double>(arguments, "dx");

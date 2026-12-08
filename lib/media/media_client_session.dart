@@ -15,6 +15,25 @@ final class MediaClientSession {
       release: _disposeRenderer,
     );
     _connection.watchInput(_input);
+    _input.onMessage = (message) {
+      if (message.isBinary || _profileUpdate == null) return;
+      final reply = _decodeControl(message.text);
+      if (reply is! List ||
+          reply.length < 2 ||
+          reply[0] != _tuneAck ||
+          reply[1] != _profileSequence ||
+          _profileUpdate!.isCompleted) {
+        return;
+      }
+      _profileUpdate!.complete(switch (reply) {
+        [_, _, final int width, final int height, final int fps] => (
+          width: width,
+          height: height,
+          fps: fps,
+        ),
+        _ => null,
+      });
+    };
     _renderer.onResize = _updateAspectRatio;
     // В Windows медиапоток доступен рендереру после регистрации в onAddStream
     peer.onAddStream = _onAddStream;
@@ -24,6 +43,12 @@ final class MediaClientSession {
   final RTCVideoRenderer _renderer;
   final RTCDataChannel _input;
   final _aspectRatio = ValueNotifier<double?>(null);
+  final _diagnostics = ValueNotifier<StreamDiagnostics?>(null);
+  final _measurements = _MediaDiagnostics();
+  Timer? _statsTimer;
+  bool _readingStats = false;
+  int _profileSequence = 0;
+  Completer<StreamProfile?>? _profileUpdate;
   Future<void>? _videoBinding;
 
   /// Предложение WebRTC с локальными ICE-кандидатами для канала согласования
@@ -36,6 +61,7 @@ final class MediaClientSession {
 
   /// Изменения пропорций декодированного изображения во время сеанса
   ValueListenable<double?> get aspectRatioChanges => _aspectRatio;
+  ValueListenable<StreamDiagnostics?> get streamDiagnostics => _diagnostics;
 
   /// Устанавливает ответ хоста для запуска обмена медиа и вводом
   Future<void> complete(String answer) {
@@ -76,9 +102,68 @@ final class MediaClientSession {
     update();
     try {
       await ready.future.timeout(timeout);
+      _statsTimer ??= Timer.periodic(
+        const Duration(milliseconds: 1500),
+        (_) => unawaited(_pollStats()),
+      );
+      unawaited(_pollStats());
     } finally {
       _aspectRatio.removeListener(update);
       await subscription.cancel();
+    }
+  }
+
+  Future<StreamProfile> updateStreamProfile(StreamProfile profile) async {
+    if (!_connection.isOpen ||
+        _input.state != RTCDataChannelState.RTCDataChannelOpen) {
+      throw StateError('Сеанс уже завершён');
+    }
+    if (_profileUpdate != null) {
+      throw StateError('Настройки ещё применяются');
+    }
+    final update = Completer<StreamProfile?>();
+    _profileUpdate = update;
+    final id = ++_profileSequence;
+    try {
+      await _input.send(
+        RTCDataChannelMessage(
+          jsonEncode([
+            _tuneProfile,
+            id,
+            profile.width,
+            profile.height,
+            profile.fps,
+          ]),
+        ),
+      );
+      final applied = await update.future.timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => throw StateError(
+          'Хост не подтвердил смену качества. Задайте настройки при новом подключении.',
+        ),
+      );
+      if (applied == null) throw StateError('Хост отклонил параметры качества');
+      return applied;
+    } finally {
+      _profileUpdate = null;
+    }
+  }
+
+  Future<void> _pollStats() async {
+    if (!_connection.isOpen || _readingStats) return;
+    _readingStats = true;
+    try {
+      final reports = await _connection.peer.getStats();
+      if (_connection.isOpen) {
+        _diagnostics.value = _measurements.read(reports, _renderer.value);
+      }
+    } catch (_) {
+      // Некоторые сборки WebRTC не предоставляют статистику для всех дорожек.
+      if (_connection.isOpen) {
+        _diagnostics.value = _measurements.read(const [], _renderer.value);
+      }
+    } finally {
+      _readingStats = false;
     }
   }
 
@@ -101,14 +186,18 @@ final class MediaClientSession {
     );
   }
 
-  /// Поверхность удалённого изображения с сохранением пропорций
+  /// Текстура удалённого изображения, занимающая заданную область ввода
   Widget buildSurface() => ValueListenableBuilder<RTCVideoValue>(
     valueListenable: _renderer,
     builder: (context, frame, child) {
-      if (frame.width <= 0 || frame.height <= 0 || !_renderer.renderVideo) {
+      final textureId = _renderer.textureId;
+      if (frame.width <= 0 ||
+          frame.height <= 0 ||
+          !_renderer.renderVideo ||
+          textureId == null) {
         return const SizedBox.expand();
       }
-      return RTCVideoView(_renderer);
+      return Texture(textureId: textureId);
     },
   );
 
@@ -139,8 +228,11 @@ final class MediaClientSession {
   }
 
   Future<void> _disposeRenderer() async {
+    _statsTimer?.cancel();
+    _input.onMessage = null;
     _renderer.onResize = null;
     _aspectRatio.dispose();
+    _diagnostics.dispose();
     await _videoBinding;
     await _renderer.dispose();
   }

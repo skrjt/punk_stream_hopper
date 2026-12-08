@@ -67,6 +67,8 @@ Future<void> _package(String target, Directory project) async {
         '-a',
         '-cf',
         bundle.path,
+        '--exclude=.punk-stream-hopper',
+        '--exclude=./.punk-stream-hopper',
         '-C',
         release.path,
         '.',

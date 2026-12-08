@@ -6,6 +6,7 @@
 
 // The application's name. By default this is also the title of the Flutter window.
 PRODUCT_NAME = punk_stream_hopper
+PUNK_DISPLAY_NAME = Punk Stream Hopper
 
 // The application's bundle identifier
 PRODUCT_BUNDLE_IDENTIFIER = dev.punk.punkStreamHopper
