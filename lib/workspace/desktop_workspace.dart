@@ -1,0 +1,263 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'desktop_controller.dart';
+import 'hosting_panel.dart';
+import 'workspace_panel.dart';
+
+class DesktopWorkspace extends StatelessWidget {
+  const DesktopWorkspace({
+    required this.controller,
+    required this.status,
+    required this.onAddDevice,
+    required this.onSelectDevice,
+    required this.quality,
+    required this.onSelectQuality,
+    required this.isBusy,
+    required this.onToggleHosting,
+    required this.onOpenInvitation,
+    super.key,
+  });
+
+  final DesktopController controller;
+  final String? status;
+  final VoidCallback onAddDevice;
+  final ValueChanged<({String name, String address})> onSelectDevice;
+  final StreamQuality quality;
+  final ValueChanged<StreamQuality> onSelectQuality;
+  final bool isBusy;
+  final VoidCallback onToggleHosting;
+  final VoidCallback onOpenInvitation;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final colors = Theme.of(context).colorScheme;
+      final wide = constraints.maxWidth >= 900;
+      return DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: RadialGradient(
+            center: Alignment(0.9, -1.15),
+            radius: 1.12,
+            colors: [Color(0xFF35244B), Color(0xFF100E19)],
+          ),
+        ),
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(wide ? 52 : 20, 26, wide ? 52 : 20, 36),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1320),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildHeader(context),
+                  const SizedBox(height: 17),
+                  Divider(color: colors.outlineVariant),
+                  SizedBox(height: wide ? 35 : 22),
+                  _buildHeading(context, wide),
+                  const SizedBox(height: 24),
+                  if (status case final message?) ...[
+                    WorkspaceMessage(message: message),
+                    const SizedBox(height: 16),
+                  ],
+                  _buildPanels(context, wide),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _buildHeader(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        WorkspaceIcon(
+          icon: Icons.connected_tv_rounded,
+          color: theme.colorScheme.primary,
+        ),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Text(
+            'Punk Stream Hopper',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.laptop_windows_outlined, size: 15),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      controller.localName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHeading(BuildContext context, bool wide) {
+    final theme = Theme.of(context);
+    final heading = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Устройства',
+          style: theme.textTheme.displayMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            fontSize: wide ? 54 : 39,
+            height: 1.12,
+            letterSpacing: -1.5,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Управляйте компьютерами в одной локальной сети.',
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+    final addDevice = FilledButton.icon(
+      onPressed: isBusy ? null : onAddDevice,
+      icon: const Icon(Icons.add_rounded, size: 20),
+      label: const Text('Добавить ПК'),
+    );
+    if (wide) {
+      return Row(
+        children: [
+          Expanded(child: heading),
+          const SizedBox(width: 20),
+          addDevice,
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [heading, const SizedBox(height: 15), addDevice],
+    );
+  }
+
+  Widget _buildPanels(BuildContext context, bool wide) {
+    final devices = WorkspacePanel(
+      icon: Icons.dns_outlined,
+      title: 'Устройства в сети',
+      subtitle: 'Выберите найденный компьютер для сопряжения.',
+      children: [_buildDevices(context)],
+    );
+    final hosting = HostingPanel(
+      isHosting: controller.hostInvitation != null,
+      quality: quality,
+      onSelectQuality: onSelectQuality,
+      isBusy: isBusy,
+      onToggleHosting: onToggleHosting,
+      onOpenInvitation: onOpenInvitation,
+    );
+    if (wide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(flex: 5, child: devices),
+          const SizedBox(width: 20),
+          Expanded(flex: 4, child: hosting),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [devices, const SizedBox(height: 16), hosting],
+    );
+  }
+
+  Widget _buildDevices(BuildContext context) {
+    final theme = Theme.of(context);
+    final devices = controller.devices;
+    if (devices.isEmpty) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: const Color(0xFF14111E),
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+          child: Row(
+            children: [
+              WorkspaceIcon(
+                icon: Icons.sensors_outlined,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Устройств пока нет',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    const Text('Включите приём на другом компьютере.'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 230),
+      child: ListView.separated(
+        shrinkWrap: true,
+        primary: false,
+        itemCount: devices.length,
+        separatorBuilder: (context, index) => const Divider(height: 1),
+        itemBuilder: (context, index) {
+          final device = devices[index];
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+            leading: const Icon(Icons.computer_outlined),
+            title: Text(
+              device.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              device.address,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: isBusy ? null : () => onSelectDevice(device),
+          );
+        },
+      ),
+    );
+  }
+}

@@ -1,0 +1,28 @@
+name: punk_stream_hopper
+description: Удалённый рабочий стол для устройств в локальной сети
+version: 0.1.0+1
+publish_to: none
+environment:
+  sdk: ^3.14.2
+  flutter: '>=3.50.2'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_webrtc: 1.7.0
+  material_ui: ^1.1.0
+  punk_windows:
+    path: platforms/windows
+  stream_core:
+    path: packages/stream_core
+  stream_lan:
+    path: packages/stream_lan
+  synchronized: ^3.6.1+1
+dev_dependencies:
+  ffi: ^2.2.0
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
