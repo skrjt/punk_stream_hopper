@@ -11,7 +11,8 @@ import 'dart:io'
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, PlatformException;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:punk_macos/punk_macos.dart';
@@ -19,6 +20,7 @@ import 'package:punk_windows/punk_windows.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/stream_diagnostics.dart';
+import 'clipboard_sync.dart';
 import 'direct_hevc_tcp.dart';
 import 'native_hevc_wire.dart';
 
@@ -218,6 +220,10 @@ class DesktopMedia {
         _inputLabel,
         RTCDataChannelInit(),
       );
+      final clipboard = await peer.createDataChannel(
+        ClipboardSync.label,
+        RTCDataChannelInit()..ordered = true,
+      );
       final nativeVideo = nativeHevc
           ? await peer.createDataChannel(
               _nativeHevcLabel,
@@ -236,6 +242,7 @@ class DesktopMedia {
         renderer,
         input,
         peer: peer,
+        clipboard: clipboard,
         offer: nativeHevc
             ? _addNativeHevcLine(
                 offer,

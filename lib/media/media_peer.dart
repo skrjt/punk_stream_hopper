@@ -2,6 +2,40 @@ part of 'desktop_media.dart';
 
 const _inputLabel = 'input';
 
+ClipboardSync _bindClipboard(RTCDataChannel channel, bool Function() isOpen) {
+  final sync = ClipboardSync(
+    readText: () async =>
+        isOpen() ? (await Clipboard.getData(Clipboard.kTextPlain))?.text : null,
+    writeText: (text) async {
+      if (isOpen()) await Clipboard.setData(ClipboardData(text: text));
+    },
+    send: (message) async {
+      if (!isOpen() ||
+          channel.state != RTCDataChannelState.RTCDataChannelOpen ||
+          (channel.bufferedAmount ?? 0) >= 64 * 1024) {
+        return false;
+      }
+      try {
+        await channel.send(RTCDataChannelMessage(message));
+        return true;
+      } on Exception {
+        return false;
+      }
+    },
+  );
+  channel.onMessage = (message) {
+    if (isOpen() && !message.isBinary) sync.receive(message.text);
+  };
+  channel.onDataChannelState = (state) {
+    if (state == RTCDataChannelState.RTCDataChannelClosed) {
+      sync.close();
+      channel.onMessage = null;
+      channel.onDataChannelState = null;
+    }
+  };
+  return sync;
+}
+
 final class _MediaPeer {
   _MediaPeer(this.peer, {required this.onClosed, required this.release}) {
     peer.onConnectionState = (state) {

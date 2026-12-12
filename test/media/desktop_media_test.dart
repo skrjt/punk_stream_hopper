@@ -108,6 +108,9 @@ final class _WebRTCPlatform {
     return switch (call.method) {
       'createPeerConnection' => {'peerConnectionId': 'testPeer'},
       'createVideoRenderer' => {'textureId': 1},
+      'createDataChannel'
+          when (call.arguments as Map)['label'] == 'clipboard-text-v1' =>
+        {'id': 1, 'flutterId': 'testClipboard'},
       'createDataChannel' => {'id': 0, 'flutterId': 'testInput'},
       'addTransceiver' => {
         'transceiverId': 'testReceiverTransceiver',
@@ -898,9 +901,16 @@ void main() {
       session.sendInput('key up');
       await session.close();
 
-      final channel = platform.argumentsFor('createDataChannel').single as Map;
+      final channels = platform.argumentsFor('createDataChannel').cast<Map>();
+      final channel = channels.singleWhere(
+        (value) => value['label'] == 'input',
+      );
+      final clipboard = channels.singleWhere(
+        (value) => value['label'] == 'clipboard-text-v1',
+      );
       expect(channel['dataChannelDict'], containsPair('ordered', true));
       expect(channel['dataChannelDict'], isNot(contains('maxRetransmits')));
+      expect(clipboard['dataChannelDict'], containsPair('ordered', true));
       expect(platform.argumentsFor('dataChannelSend'), [
         containsPair('data', 'key down'),
         containsPair('data', 'key up'),
@@ -1530,7 +1540,7 @@ void main() {
         await Future.wait([closing, secondClose]);
 
         expect(notifications, 1);
-        expect(platform.argumentsFor('dataChannelClose'), hasLength(1));
+        expect(platform.argumentsFor('dataChannelClose'), hasLength(2));
         expect(platform.argumentsFor('peerConnectionDispose'), hasLength(1));
         expect(platform.argumentsFor('peerConnectionClose'), hasLength(1));
         expect(platform.argumentsFor('videoRendererDispose'), hasLength(1));

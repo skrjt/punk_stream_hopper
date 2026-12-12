@@ -12,8 +12,13 @@ final class MediaHostSession {
     _NativeHevcSender? nativeHevc,
     Future<StreamProfile> Function(StreamProfile)? tune,
   }) : _nativeHevc = nativeHevc,
-       _connection = _MediaPeer(peer, onClosed: onClosed, release: release) {
+       _releaseCapture = release {
+    _connection = _MediaPeer(peer, onClosed: onClosed, release: _release);
     peer.onDataChannel = (channel) {
+      if (channel.label == ClipboardSync.label) {
+        _clipboard ??= _bindClipboard(channel, () => _connection.isOpen);
+        return;
+      }
       if (channel.label == _nativeHevcLabel && nativeHevc != null) {
         nativeHevc.bind(channel, _connection.connectionLost);
         return;
@@ -72,7 +77,9 @@ final class MediaHostSession {
     };
   }
 
-  final _MediaPeer _connection;
+  late final _MediaPeer _connection;
+  final Future<void> Function() _releaseCapture;
+  ClipboardSync? _clipboard;
   final _NativeHevcSender? _nativeHevc;
   final _measurements = _HostMediaDiagnostics();
   final _statsRateLimit = Stopwatch();
@@ -86,6 +93,11 @@ final class MediaHostSession {
 
   /// Останавливает захват и освобождает соединение
   Future<void> close() => _connection.close();
+
+  Future<void> _release() {
+    _clipboard?.close();
+    return _releaseCapture();
+  }
 
   Future<void> _sendGeometry(
     RTCDataChannel channel,

@@ -18,6 +18,7 @@ abstract class DesktopController extends ChangeNotifier {
   ValueListenable<StreamDiagnostics?>? get streamDiagnostics => null;
   bool get showStreamDiagnostics => true;
   bool get reduceQualityWhenUnfocused => false;
+  bool get clipboardSyncEnabled => true;
   bool get backgroundQualityRequested => false;
   int? get automaticFrameRateLimit => null;
   StreamProfile? get requestedStreamProfile => null;
@@ -28,6 +29,7 @@ abstract class DesktopController extends ChangeNotifier {
   void decidePairing(bool approved) {}
   void setShowStreamDiagnostics(bool visible) {}
   void setReduceQualityWhenUnfocused(bool enabled) {}
+  void setClipboardSyncEnabled(bool enabled) {}
   Future<void> updateStreamProfile(StreamProfile? profile) async {}
 
   /// Пропорции кадра для расчёта области удалённого ввода

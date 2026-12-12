@@ -6,6 +6,7 @@ final class MediaClientSession {
     this._renderer,
     this._input, {
     required RTCPeerConnection peer,
+    required RTCDataChannel clipboard,
     required this.offer,
     required RTCDataChannel? nativeVideo,
     required this._directTcpAddress,
@@ -19,6 +20,7 @@ final class MediaClientSession {
       release: _disposeRenderer,
     );
     _connection.watchInput(_input);
+    _clipboard = _bindClipboard(clipboard, () => _connection.isOpen);
     if (nativeVideo != null) _connection.watchInput(nativeVideo);
     if (_lanAddresses != null) {
       peer.onSelectedCandidatePairChanged = (pair) {
@@ -71,6 +73,7 @@ final class MediaClientSession {
   }
 
   late final _MediaPeer _connection;
+  late final ClipboardSync _clipboard;
   final RTCVideoRenderer? _renderer;
   final RTCDataChannel _input;
   final RTCDataChannel? _nativeVideo;
@@ -172,6 +175,9 @@ final class MediaClientSession {
 
   /// Освобождает соединение и поверхность просмотра
   Future<void> close() => _connection.close();
+
+  void setClipboardSyncEnabled(bool enabled) =>
+      _clipboard.setViewerEnabled(enabled);
 
   /// Ожидает первый размер кадра и готовность канала ввода
   Future<void> waitUntilReady({
@@ -588,6 +594,7 @@ final class MediaClientSession {
   }
 
   Future<void> _disposeRenderer() async {
+    _clipboard.close();
     _statsTimer?.cancel();
     _input.onMessage = null;
     _renderer?.onResize = null;

@@ -29,6 +29,7 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
   late StreamProfile? _profile = widget.controller.requestedStreamProfile;
   bool _profileIsValid = true;
   late bool _showDiagnostics = widget.controller.showStreamDiagnostics;
+  late bool _clipboardSyncEnabled = widget.controller.clipboardSyncEnabled;
   late bool _reduceQualityWhenUnfocused =
       widget.controller.reduceQualityWhenUnfocused;
   bool _isApplying = false;
@@ -58,6 +59,15 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
                 _profileIsValid = video.isValid;
                 _profile = video.resolve(_desktopSize);
               }),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Синхронизировать буфер обмена'),
+              value: _clipboardSyncEnabled,
+              onChanged: _isApplying
+                  ? null
+                  : (enabled) =>
+                        setState(() => _clipboardSyncEnabled = enabled),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -108,6 +118,7 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
       }
       if (!mounted) return;
       controller.setShowStreamDiagnostics(_showDiagnostics);
+      controller.setClipboardSyncEnabled(_clipboardSyncEnabled);
       controller.setReduceQualityWhenUnfocused(_reduceQualityWhenUnfocused);
       Navigator.of(context).pop();
     } catch (error) {

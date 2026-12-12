@@ -41,6 +41,7 @@ final class DesktopSessionController extends DesktopController {
   bool _isConnecting = false;
   bool _isFullscreen = false;
   bool _showStreamDiagnostics = true;
+  bool _clipboardSyncEnabled = true;
   bool _closed = false;
   bool _viewerActive = true;
   bool _reduceQualityWhenUnfocused = false;
@@ -145,6 +146,19 @@ final class DesktopSessionController extends DesktopController {
   @override
   void setShowStreamDiagnostics(bool visible) {
     _showStreamDiagnostics = visible;
+    _notify();
+  }
+
+  @override
+  bool get clipboardSyncEnabled => _clipboardSyncEnabled;
+
+  @override
+  void setClipboardSyncEnabled(bool enabled) {
+    if (_clipboardSyncEnabled == enabled) return;
+    _clipboardSyncEnabled = enabled;
+    if (_client case final MediaDesktopClientSession client) {
+      client.media.setClipboardSyncEnabled(enabled);
+    }
     _notify();
   }
 
@@ -494,6 +508,7 @@ final class DesktopSessionController extends DesktopController {
     _client = session;
     session.aspectRatioChanges.addListener(_notify);
     if (session is MediaDesktopClientSession) {
+      session.media.setClipboardSyncEnabled(_clipboardSyncEnabled);
       session.streamDiagnostics.addListener(_observeViewerDiagnostics);
     }
   }

@@ -26,6 +26,8 @@ class _FullscreenDesktop extends DesktopController {
   @override
   bool reduceQualityWhenUnfocused = true;
   @override
+  bool clipboardSyncEnabled = true;
+  @override
   bool backgroundQualityRequested = true;
   @override
   StreamProfile? requestedStreamProfile;
@@ -46,6 +48,12 @@ class _FullscreenDesktop extends DesktopController {
   @override
   void setReduceQualityWhenUnfocused(bool enabled) {
     reduceQualityWhenUnfocused = enabled;
+    notifyListeners();
+  }
+
+  @override
+  void setClipboardSyncEnabled(bool enabled) {
+    clipboardSyncEnabled = enabled;
     notifyListeners();
   }
 
@@ -222,6 +230,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Показывать статистику стрима'));
     await tester.tap(find.text('Снижать качество вне фокуса'));
+    await tester.tap(find.text('Синхронизировать буфер обмена'));
     await tester.tap(find.text('Применить'));
     await tester.pumpAndSettle();
 
@@ -232,6 +241,7 @@ void main() {
     ));
     expect(controller.showStreamDiagnostics, isFalse);
     expect(controller.reduceQualityWhenUnfocused, isFalse);
+    expect(controller.clipboardSyncEnabled, isFalse);
     expect(find.text('Настройки стрима'), findsNothing);
     expect(measurements, findsNothing);
   });
