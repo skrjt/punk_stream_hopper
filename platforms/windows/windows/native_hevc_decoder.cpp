@@ -9,6 +9,7 @@
 #include <mftransform.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -21,6 +22,18 @@
 #include <utility>
 
 namespace punk_windows {
+// Dart calls this same clock via a leaf FFI call. No cross-host time offset.
+extern "C" __declspec(dllexport) std::int64_t PunkTraceNowUs() {
+  static const auto hz = [] {
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    return frequency.QuadPart;
+  }();
+  LARGE_INTEGER ticks;
+  QueryPerformanceCounter(&ticks);
+  return ticks.QuadPart / hz * 1000000 + ticks.QuadPart % hz * 1000000 / hz;
+}
+
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -36,9 +49,26 @@ struct AccessUnit {
   bool discontinuity;
   std::uint64_t generation;
   NativeHevcDecoder::Reply reply;
+  std::int64_t sequence;
 };
 
+struct DecodeTiming {
+  std::int64_t start = 0, end = 0, input = 0, drain = 0, convert = 0, wait = 0;
+  std::int64_t outputs = 0, output_sequence = 0;
+};
+
+template <typename F>
+auto Timed(std::int64_t* elapsed, F operation) {
+  if (!elapsed) return operation();
+  const auto start = PunkTraceNowUs();
+  const auto result = operation();
+  *elapsed += PunkTraceNowUs() - start;
+  return result;
+}
+
 struct SharedTexture {
+  std::int64_t sequence = 0;
+  std::int64_t id = 0;
   ComPtr<ID3D11Texture2D> texture;
   FlutterDesktopGpuSurfaceDescriptor descriptor{};
 };
@@ -124,7 +154,15 @@ class DxvaHevcDecoder {
   }
 
   bool Decode(const AccessUnit& unit, std::shared_ptr<SharedTexture>& ready,
-              std::string& error) {
+              std::string& error, DecodeTiming* timing) {
+    if (timing) {
+      timing->start = PunkTraceNowUs();
+      if (unit.discontinuity) timestamps_.clear();
+      // Output may be delayed. Match the MFT sample PTS to its input, never
+      // assume the current submission produced the returned texture.
+      if (timestamps_.size() == 256) timestamps_.pop_front();
+      timestamps_.emplace_back(unit.timestamp_us * 10, unit.sequence);
+    }
     if (unit.discontinuity) {
       HRESULT hr = decoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
       if (SUCCEEDED(hr)) {
@@ -137,16 +175,25 @@ class DxvaHevcDecoder {
     HRESULT hr = MakeInput(unit, &input);
     if (FAILED(hr)) return Fail(error, "Prepare HEVC access unit", hr);
     ComPtr<IMFSample> latest;
-    hr = decoder_->ProcessInput(0, input.Get(), 0);
+    auto submit = [&] {
+      return Timed(timing ? &timing->input : nullptr,
+                   [&] { return decoder_->ProcessInput(0, input.Get(), 0); });
+    };
+    auto drain = [&] {
+      return Timed(timing ? &timing->drain : nullptr,
+                   [&] { return Drain(&latest, timing); });
+    };
+    hr = submit();
     if (hr == MF_E_NOTACCEPTING) {
-      hr = Drain(&latest);
-      if (SUCCEEDED(hr)) hr = decoder_->ProcessInput(0, input.Get(), 0);
+      hr = drain();
+      if (SUCCEEDED(hr)) hr = submit();
     }
     if (FAILED(hr)) return Fail(error, "Submit HEVC access unit", hr);
-    hr = Drain(&latest);
+    hr = drain();
     if (FAILED(hr)) return Fail(error, "Read HEVC decoder output", hr);
     if (!latest) return true;
-    hr = ConvertTexture(latest.Get(), ready);
+    hr = Timed(timing ? &timing->convert : nullptr,
+               [&] { return ConvertTexture(latest.Get(), ready, timing); });
     return SUCCEEDED(hr) ||
            Fail(error, "Require a hardware-decoded NV12 texture and publish BGRA",
                 hr);
@@ -272,7 +319,7 @@ class DxvaHevcDecoder {
     return hr;
   }
 
-  HRESULT Drain(ComPtr<IMFSample>* latest) {
+  HRESULT Drain(ComPtr<IMFSample>* latest, DecodeTiming* timing) {
     for (int iteration = 0; iteration < 16; ++iteration) {
       MFT_OUTPUT_DATA_BUFFER output{};
       DWORD status = 0;
@@ -288,6 +335,19 @@ class DxvaHevcDecoder {
         continue;
       }
       if (FAILED(hr)) return hr;
+      if (sample && timing) {
+        ++timing->outputs;
+        timing->output_sequence = 0;
+        LONGLONG pts;
+        if (SUCCEEDED(sample->GetSampleTime(&pts))) {
+          const auto it = std::find_if(timestamps_.begin(), timestamps_.end(),
+              [pts](const auto& entry) { return entry.first == pts; });
+          if (it != timestamps_.end()) {
+            timing->output_sequence = it->second;
+            timestamps_.erase(it);
+          }
+        }
+      }
       if (sample) *latest = std::move(sample);
     }
     return E_UNEXPECTED;
@@ -336,7 +396,8 @@ class DxvaHevcDecoder {
     video_context_->VideoProcessorSetStreamColorSpace(processor_.Get(), 0, &input_color);
   }
 
-  HRESULT ConvertTexture(IMFSample* frame, std::shared_ptr<SharedTexture>& ready) {
+  HRESULT ConvertTexture(IMFSample* frame, std::shared_ptr<SharedTexture>& ready,
+                         DecodeTiming* timing) {
     ComPtr<IMFMediaBuffer> buffer;
     ComPtr<IMFDXGIBuffer> dxgi;
     ComPtr<ID3D11Texture2D> source;
@@ -399,7 +460,9 @@ class DxvaHevcDecoder {
     // are visible to the device importing the shared texture.
     hr = dxgi_device_->EnqueueSetEvent(completed_event_.get());
     if (FAILED(hr)) return hr;
-    const DWORD waited = WaitForSingleObject(completed_event_.get(), 100);
+    const DWORD waited = Timed(timing ? &timing->wait : nullptr, [&] {
+      return WaitForSingleObject(completed_event_.get(), 100);
+    });
     if (waited == WAIT_TIMEOUT) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     if (waited != WAIT_OBJECT_0) {
       return waited == WAIT_FAILED ? HRESULT_FROM_WIN32(GetLastError())
@@ -414,6 +477,7 @@ class DxvaHevcDecoder {
     return S_OK;
   }
 
+  std::deque<std::pair<std::int64_t, std::int64_t>> timestamps_;
   const UINT width_, height_, fps_;
   D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE input_range_ =
       D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
@@ -456,7 +520,7 @@ class NativeHevcDecoder::State {
   }
 
   void Push(const std::vector<std::uint8_t>& bytes, std::int64_t timestamp_us,
-            bool key_frame, Reply reply) {
+            bool key_frame, Reply reply, std::int64_t sequence) {
     if (bytes.size() > kMaxAccessUnitBytes || !HasAnnexBStartCode(bytes) ||
         timestamp_us < 0 || timestamp_us > INT64_MAX / 10) {
       return reply(Status::kFailed, "Invalid Annex B HEVC access unit or timestamp");
@@ -480,7 +544,8 @@ class NativeHevcDecoder::State {
         result = Status::kNeedKeyFrame;
       } else {
         pending_.push_back(
-            {bytes, timestamp_us, key_frame, need_key_frame_, generation_, std::move(reply)});
+            {bytes, timestamp_us, key_frame, need_key_frame_, generation_,
+             std::move(reply), sequence});
         need_key_frame_ = false;
       }
     }
@@ -492,12 +557,27 @@ class NativeHevcDecoder::State {
     }
   }
 
+  std::vector<std::int64_t> TakeTrace() {
+    std::vector<std::int64_t> batch;
+    batch.reserve(8192);
+    std::lock_guard<std::mutex> lock(mutex_);
+    batch.swap(trace_);
+    batch.push_back(lost_);
+    lost_ = 0;
+    return batch;
+  }
+
   const FlutterDesktopGpuSurfaceDescriptor* ReadTexture() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (tracing_) {
+      Record({2, PunkTraceNowUs(), latest_ ? latest_->id : 0,
+              latest_ ? latest_->sequence : 0, latest_ && latest_ != raster_ ? 1 : 0});
+    }
     // The raster thread retains the descriptor and texture while Flutter
     // imports the shared handle. The decoder may publish the next one sooner.
     raster_ = latest_;
     notification_pending_ = false;
+    if (waiting_for_read_) changed_.notify_one();
     return raster_ ? &raster_->descriptor : nullptr;
   }
 
@@ -514,6 +594,16 @@ class NativeHevcDecoder::State {
   }
 
  private:
+  // Packed records, drained by the stats poll. Never serialize or write files
+  // on the raster or decoder thread.
+  void Record(std::initializer_list<std::int64_t> fields) {
+    if (trace_.size() >= 65536) {
+      ++lost_;
+      return;
+    }
+    trace_.insert(trace_.end(), fields);
+  }
+
   void Run(IDXGIAdapter* adapter, UINT width, UINT height, UINT fps) {
     DxvaHevcDecoder decoder(width, height, fps);
     std::string error;
@@ -536,11 +626,16 @@ class NativeHevcDecoder::State {
         pending_.pop_front();
       }
       std::shared_ptr<SharedTexture> texture;
-      if (!decoder.Decode(unit, texture, error)) {
+      DecodeTiming timing;
+      const bool decoded = decoder.Decode(unit, texture, error,
+                                          unit.sequence ? &timing : nullptr);
+      if (unit.sequence) timing.end = PunkTraceNowUs();
+      if (!decoded) {
         std::deque<AccessUnit> failed;
         {
           std::lock_guard<std::mutex> lock(mutex_);
           error_ = error;
+          if (unit.sequence) RecordDecode(unit, timing, 0);
           failed.swap(pending_);
         }
         unit.reply(Status::kFailed, error);
@@ -550,12 +645,26 @@ class NativeHevcDecoder::State {
       std::function<void()> notify;
       Status status = Status::kBuffered;
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (texture && fps >= 90 && notification_pending_ && !closed_) {
+          // Give the raster thread a bounded chance to consume the previous
+          // frame. Stop waiting on close or if Flutter has stopped painting.
+          waiting_for_read_ = true;
+          changed_.wait_for(lock, 5ms, [this] {
+            return closed_ || !notification_pending_;
+          });
+          waiting_for_read_ = false;
+        }
         if (closed_) {
           status = Status::kClosed;
         } else if (unit.generation != generation_) {
           status = Status::kNeedKeyFrame;
         } else if (texture) {
+          if (unit.sequence) {
+            tracing_ = true;
+            texture->sequence = timing.output_sequence;
+            texture->id = ++texture_id_;
+          }
           latest_ = std::move(texture);
           status = Status::kReady;
           if (!notification_pending_) {
@@ -563,18 +672,30 @@ class NativeHevcDecoder::State {
             notify = frame_available_;
           }
         }
+        if (unit.sequence) {
+          RecordDecode(unit, timing, status == Status::kReady ? texture_id_ : 0);
+        }
       }
       if (notify) notify();
       unit.reply(status, {});
     }
   }
 
+  void RecordDecode(const AccessUnit& unit, const DecodeTiming& t, std::int64_t id) {
+    Record({1, unit.sequence, t.start, t.end, t.input, t.drain, t.convert,
+            t.wait, t.outputs, t.output_sequence, id});
+  }
+
+  bool tracing_ = false;
+  std::int64_t texture_id_ = 0, lost_ = 0;
+  std::vector<std::int64_t> trace_;
   std::mutex mutex_;
   std::condition_variable changed_;
   bool initialized_ = false;
   bool closed_ = false;
   bool need_key_frame_ = true;
   bool notification_pending_ = false;
+  bool waiting_for_read_ = false;
   std::uint64_t generation_ = 0;
   std::string error_;
   std::deque<AccessUnit> pending_;
@@ -606,8 +727,13 @@ void NativeHevcDecoder::SetFrameAvailable(std::function<void()> callback) {
 }
 
 void NativeHevcDecoder::Push(const std::vector<std::uint8_t>& bytes,
-                             std::int64_t timestamp_us, bool key_frame, Reply reply) {
-  state_->Push(bytes, timestamp_us, key_frame, std::move(reply));
+                             std::int64_t timestamp_us, bool key_frame, Reply reply,
+                             std::int64_t trace_sequence) {
+  state_->Push(bytes, timestamp_us, key_frame, std::move(reply), trace_sequence);
+}
+
+std::vector<std::int64_t> NativeHevcDecoder::TakeTrace() {
+  return state_->TakeTrace();
 }
 
 const FlutterDesktopGpuSurfaceDescriptor* NativeHevcDecoder::ReadTexture() {

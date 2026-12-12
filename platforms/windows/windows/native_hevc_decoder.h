@@ -27,7 +27,9 @@ class NativeHevcDecoder {
 
   void SetFrameAvailable(std::function<void()> callback);
   void Push(const std::vector<std::uint8_t>& access_unit,
-            std::int64_t timestamp_us, bool key_frame, Reply reply);
+            std::int64_t timestamp_us, bool key_frame, Reply reply,
+            std::int64_t trace_sequence = 0);
+  std::vector<std::int64_t> TakeTrace();
   const FlutterDesktopGpuSurfaceDescriptor* ReadTexture();
   void Close();
 

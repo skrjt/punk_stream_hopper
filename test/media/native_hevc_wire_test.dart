@@ -11,6 +11,62 @@ NativeHevcFrame _frame(int sequence, int size, {bool? keyFrame}) => (
 );
 
 void main() {
+  test('viewer retains the measured seven-frame burst behind key 3059', () {
+    var time = 0;
+    final buffer = NativeHevcFrameBuffer.viewer(120, nowUs: () => time)
+      ..add(_frame(3059, 100, keyFrame: true));
+    expect(buffer.removeFirst().sequence, 3059);
+    for (final (index, arrival) in [
+      873,
+      2849,
+      2941,
+      2963,
+      3040,
+      12000,
+      12030,
+    ].indexed) {
+      time = arrival;
+      expect(buffer.add(_frame(3060 + index, 100, keyFrame: false)), 0);
+    }
+    expect(buffer.pendingSequences, [3060, 3061, 3062, 3063, 3064, 3065, 3066]);
+    expect(buffer.needsKeyFrame, isFalse);
+  });
+
+  test('viewer limits backlog by age and count and accepts a fresh key', () {
+    var time = 0;
+    final buffer = NativeHevcFrameBuffer.viewer(120, nowUs: () => time)
+      ..add(_frame(1, 10))
+      ..add(_frame(2, 10))
+      ..add(_frame(3, 10, keyFrame: false));
+    time = 50000;
+    expect(buffer.add(_frame(4, 10)), 3);
+    expect(buffer.needsKeyFrame, isTrue);
+    for (var seq = 5; seq <= 14; seq++) {
+      expect(buffer.add(_frame(seq, 10, keyFrame: seq == 5)), 0);
+    }
+    expect(buffer.add(_frame(15, 10, keyFrame: true)), 10);
+    expect(buffer.pendingSequences, [15]);
+    expect(buffer.needsKeyFrame, isFalse);
+  });
+
+  test('trace marks only the first accepted fragment of each sequence', () {
+    final seen = <(int, int, bool)>[];
+    final assembler = NativeHevcAssembler(
+      onFirstFragment: (seq, bytes, key) => seen.add((seq, bytes, key)),
+    );
+    final packets = nativeHevcPackets(_frame(1, 120000, keyFrame: true))
+        .toList();
+    assembler.push(packets.last);
+    assembler.push(packets.last);
+    expect(assembler.isIncomplete, isTrue);
+    expect(assembler.partialSequence, 1);
+    final next = nativeHevcPackets(_frame(2, 300, keyFrame: false)).single;
+    expect(assembler.push(next)?.sequence, 2);
+    expect(assembler.partialSequence, isNull);
+    assembler.push(packets.first);
+    expect(seen, [(1, 120000, true), (2, 300, false)]);
+  });
+
   test('Короткий всплеск SCTP пережидается без сброса кадра', () async {
     var polls = 0;
     expect(

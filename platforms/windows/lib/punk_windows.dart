@@ -1,3 +1,5 @@
+import 'dart:typed_data' show Int64List;
+
 import 'package:flutter/services.dart';
 
 /// Ввод, режим окна и защита локальных данных в Windows.
@@ -26,14 +28,19 @@ class WindowsDesktopControls {
     required Uint8List data,
     required int timestampUs,
     required bool keyFrame,
+    int? traceSequence,
   }) async =>
       await _channel.invokeMethod<bool>('pushNativeHevcFrame', {
         'textureId': textureId,
         'data': data,
         'timestampUs': timestampUs,
         'keyFrame': keyFrame,
+        'traceSequence': ?traceSequence,
       }) ??
       false;
+
+  Future<Int64List?> takeNativeHevcTrace(int textureId) => _channel
+      .invokeMethod<Int64List>('takeNativeHevcTrace', {'textureId': textureId});
 
   Future<void> closeNativeHevcDecoder(int textureId) => _channel
       .invokeMethod<void>('closeNativeHevcDecoder', {'textureId': textureId});

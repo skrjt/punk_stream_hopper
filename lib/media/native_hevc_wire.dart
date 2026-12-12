@@ -19,26 +19,47 @@ typedef NativeHevcFrame = ({
 
 /// Buffers a short burst without dropping a frame that later frames reference.
 final class NativeHevcFrameBuffer {
-  static const _capacity = 3;
-  final _pending = Queue<NativeHevcFrame>();
+  NativeHevcFrameBuffer() : _capacity = _normalCapacity, _clock = null;
+
+  /// A large key frame can hold up delivery of several dependent frames.
+  /// Allow a short burst at high refresh rates, without waiting to fill it.
+  NativeHevcFrameBuffer.viewer(int fps, {int Function()? nowUs})
+    : _capacity = (fps / 12).ceil().clamp(_normalCapacity, 10),
+      _clock = nowUs ?? _monotonicClock();
+
+  static const _normalCapacity = 3;
+  static const _burstBudgetUs = 50000;
+  static int Function() _monotonicClock() {
+    final clock = Stopwatch()..start();
+    return () => clock.elapsedMicroseconds;
+  }
+
+  final int _capacity;
+  final int Function()? _clock;
+  final _pending = Queue<({NativeHevcFrame frame, int queuedUs})>();
 
   bool _needsKeyFrame = true;
   bool get needsKeyFrame => _needsKeyFrame;
   bool get isNotEmpty => _pending.isNotEmpty;
+  Iterable<int> get pendingSequences =>
+      _pending.map((entry) => entry.frame.sequence);
 
   int add(NativeHevcFrame frame) {
     var discarded = 0;
-    if (_pending.length >= _capacity) {
+    final now = _clock?.call() ?? 0;
+    if (_pending.length >= _capacity ||
+        (_pending.length >= _normalCapacity &&
+            now - _pending.first.queuedUs >= _burstBudgetUs)) {
       discarded = _pending.length;
       waitForKeyFrame();
     }
     if (_needsKeyFrame && !frame.keyFrame) return discarded;
     _needsKeyFrame = false;
-    _pending.addLast(frame);
+    _pending.addLast((frame: frame, queuedUs: now));
     return discarded;
   }
 
-  NativeHevcFrame removeFirst() => _pending.removeFirst();
+  NativeHevcFrame removeFirst() => _pending.removeFirst().frame;
 
   void waitForKeyFrame() {
     _needsKeyFrame = true;
@@ -95,10 +116,14 @@ Iterable<Uint8List> nativeHevcPackets(NativeHevcFrame frame) sync* {
 
 /// Хранит максимум один незаконченный кадр и игнорирует запоздавшие части.
 final class NativeHevcAssembler {
+  NativeHevcAssembler({this.onFirstFragment});
+
+  final void Function(int sequence, int size, bool keyFrame)? onFirstFragment;
   _PartialFrame? _pending;
   int _lastSequence = 0;
 
   bool get isIncomplete => _pending != null;
+  int? get partialSequence => _pending?.sequence;
 
   NativeHevcFrame? push(Uint8List packet) {
     if (packet.length <= _headerBytes ||
@@ -125,6 +150,9 @@ final class NativeHevcAssembler {
 
     final previous = _pending;
     if (previous != null && sequence < previous.sequence) return null;
+    if (previous?.sequence != sequence) {
+      onFirstFragment?.call(sequence, size, flags == 1);
+    }
     final frame = previous != null && sequence == previous.sequence
         ? previous
         : _pending = _PartialFrame(sequence, timestampUs, flags == 1, size);

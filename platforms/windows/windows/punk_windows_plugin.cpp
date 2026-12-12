@@ -250,6 +250,12 @@ class PunkWindowsPlugin : public flutter::Plugin {
       HandleTrustState(method == "protectTrustState", arguments, result);
     } else if (method == "createNativeHevcDecoder") {
       HandleNativeHevcCreate(arguments, result);
+    } else if (method == "takeNativeHevcTrace") {
+      const auto texture_id = IntegerField(arguments, "textureId");
+      if (!texture_id) return InvalidArguments(result);
+      const auto found = native_decoders_.find(*texture_id);
+      if (found == native_decoders_.end()) return InvalidArguments(result);
+      result.Success(EncodableValue(found->second->decoder->TakeTrace()));
     } else if (method == "closeNativeHevcDecoder") {
       const auto texture_id = IntegerField(arguments, "textureId");
       if (!texture_id) return InvalidArguments(result);
@@ -394,7 +400,7 @@ class PunkWindowsPlugin : public flutter::Plugin {
               completion->Error("windows_native_hevc", error);
               break;
           }
-        });
+        }, IntegerField(arguments, "traceSequence").value_or(0));
   }
 
   void CloseNativeHevc(std::int64_t texture_id) {

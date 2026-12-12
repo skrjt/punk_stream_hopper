@@ -287,21 +287,36 @@ final class _NativeHevcReceiver {
     required this.textureId,
     required this.wire,
     required this.directTcpAddress,
-    required bool traceCadence,
+    required this._benchmark,
     required this.sendKeyFrameRequest,
     required this.onDirectTcpFailure,
     required this.onFirstFrame,
     required this.onError,
-  }) : _benchmark = traceCadence ? _NativeHevcBenchmark() : null {
+  }) {
+    _assembler = NativeHevcAssembler(onFirstFragment: _benchmark?.fragment);
+    _pending = NativeHevcFrameBuffer.viewer(
+      profile.fps,
+      nowUs: _benchmark?.now,
+    );
     _usingDataChannel = directTcpAddress == null;
+    _benchmark?.event(
+      'receiverStart',
+      _usingDataChannel ? 'dataChannel' : 'tcpRequested',
+    );
     wire.onMessage = (message) {
       if (!message.isBinary || _closed || !_usingDataChannel) return;
       if (_assembler.push(message.binary) case final frame?) {
         _receiveFrame(frame);
       }
     };
+    int? previousPartial;
     _keyframeTimer = Timer.periodic(const Duration(milliseconds: 350), (_) {
-      if (!_hasPicture || _assembler.isIncomplete) requestKeyFrame();
+      final partial = _assembler.partialSequence;
+      // An in-flight fragment at a single timer tick is not proof of loss.
+      if (!_hasPicture || (partial != null && partial == previousPartial)) {
+        requestKeyFrame(partial != null ? 'incomplete' : 'noPicture', partial);
+      }
+      previousPartial = partial;
     });
   }
 
@@ -314,10 +329,10 @@ final class _NativeHevcReceiver {
   final VoidCallback onDirectTcpFailure;
   final VoidCallback onFirstFrame;
   final void Function(Object, StackTrace) onError;
-  final _assembler = NativeHevcAssembler();
+  late final NativeHevcAssembler _assembler;
   final _sampleClock = Stopwatch()..start();
   final _keyframeClock = Stopwatch();
-  final _pending = NativeHevcFrameBuffer();
+  late final NativeHevcFrameBuffer _pending;
   final _NativeHevcBenchmark? _benchmark;
   late final Timer _keyframeTimer;
   Future<void>? _decodeTask;
@@ -346,6 +361,7 @@ final class _NativeHevcReceiver {
   void useDataChannel() {
     if (_closed || _usingDataChannel) return;
     _usingDataChannel = true;
+    _benchmark?.interrupt('tcpFallback', _pending);
     _pending.waitForKeyFrame();
     _lastSubmitted = null;
     final connection = _tcp;
@@ -368,25 +384,36 @@ final class _NativeHevcReceiver {
       return;
     }
     _tcp = connection;
-    _tcpFrames = connection.frames.listen(
-      (frame) {
-        if (!_usingDataChannel) _receiveFrame(frame);
-      },
-      onError: (Object error, StackTrace stack) {
-        if (!_closed && !_usingDataChannel) onDirectTcpFailure();
-      },
-      onDone: () {
-        if (!_closed && !_usingDataChannel) onDirectTcpFailure();
-      },
-    );
+    _benchmark?.event('tcpConnected', 'authenticated');
+    _tcpFrames = connection
+        .readFrames(nowUs: _benchmark?.now, onHeader: _benchmark?.fragment)
+        .listen(
+          (frame) {
+            if (!_usingDataChannel) _receiveFrame(frame);
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!_closed && !_usingDataChannel) onDirectTcpFailure();
+          },
+          onDone: () {
+            if (!_closed && !_usingDataChannel) onDirectTcpFailure();
+          },
+        );
   }
 
   void _receiveFrame(NativeHevcFrame frame) {
     if (_closed) return;
     _receivedBytes += frame.data.length;
+    _benchmark?.receive(frame, _usingDataChannel);
+    final queued = _benchmark == null
+        ? null
+        : _pending.pendingSequences.toList();
     final discarded = _pending.add(frame);
-    _benchmark?.receive(frame, replacedPending: discarded);
-    if (_pending.needsKeyFrame) requestKeyFrame();
+    if (discarded > 0) _benchmark?.overflow(frame.sequence, queued!);
+    if (_pending.needsKeyFrame) {
+      final reason = discarded > 0 ? 'queueOverflow' : 'waitingForKeyFrame';
+      _benchmark?.finish(frame.sequence, false, reason);
+      requestKeyFrame(reason, frame.sequence);
+    }
     if (_pending.isNotEmpty) _scheduleDecode();
   }
 
@@ -397,15 +424,16 @@ final class _NativeHevcReceiver {
     });
   }
 
-  void requestKeyFrame() {
-    if (_closed ||
-        (_keyframeClock.isRunning &&
-            _keyframeClock.elapsedMilliseconds < 250)) {
+  void requestKeyFrame(String reason, int? sequence) {
+    if (_closed) return;
+    if (_keyframeClock.isRunning && _keyframeClock.elapsedMilliseconds < 250) {
+      _benchmark?.event('keyFrameThrottled', reason, sequence);
       return;
     }
     _keyframeClock
       ..reset()
       ..start();
+    _benchmark?.event('keyFrameRequest', reason, sequence);
     sendKeyFrameRequest();
   }
 
@@ -415,38 +443,53 @@ final class _NativeHevcReceiver {
       final previous = _lastSubmitted;
       if (!frame.keyFrame &&
           (previous == null || frame.sequence != previous + 1)) {
-        requestKeyFrame();
+        final reason = previous == null ? 'noReference' : 'sequenceGap';
+        _benchmark?.finish(frame.sequence, false, reason);
+        requestKeyFrame(reason, frame.sequence);
         continue;
       }
       try {
+        _benchmark?.startDecode(frame.sequence);
         final decode = Stopwatch()..start();
         final presented = await _controls.pushNativeHevcFrame(
           textureId: textureId,
           data: frame.data,
           timestampUs: frame.timestampUs,
           keyFrame: frame.keyFrame,
+          traceSequence: _benchmark == null ? null : frame.sequence,
+        );
+        _benchmark?.finish(
+          frame.sequence,
+          presented,
+          presented ? null : 'buffered',
         );
         if (_closed) return;
         _lastSubmitted = frame.sequence;
         if (!presented) continue;
         _displayedFrames++;
         _decodeUs += decode.elapsedMicroseconds;
-        _benchmark?.textureReady(frame.sequence);
         if (!_hasPicture) {
           _hasPicture = true;
           onFirstFrame();
         }
       } on PlatformException catch (error, stack) {
+        _benchmark?.finish(frame.sequence, false, error.code);
+        if (error.code == 'windows_native_hevc_busy') {
+          _benchmark?.event('queueOverflow', 'decoder', frame.sequence);
+        }
         if (_closed) return;
         if (error.code != 'windows_native_hevc_busy' &&
             error.code != 'windows_native_hevc_keyframe') {
+          _benchmark?.interrupt('decoderError', _pending);
           _pending.waitForKeyFrame();
           onError(error, stack);
           return;
         }
         _lastSubmitted = null;
-        requestKeyFrame();
+        requestKeyFrame(error.code, frame.sequence);
       } catch (error, stack) {
+        _benchmark?.finish(frame.sequence, false, error.runtimeType.toString());
+        _benchmark?.interrupt('decoderException', _pending);
         _pending.waitForKeyFrame();
         if (!_closed) onError(error, stack);
         return;
@@ -454,8 +497,17 @@ final class _NativeHevcReceiver {
     }
   }
 
-  Map<String, Object>? readBenchmarkCadence() =>
-      _benchmark?.takeSample(profile.fps);
+  Future<Map<String, Object>?> readBenchmarkCadence() async {
+    final trace = _benchmark;
+    if (trace == null) return null;
+    Int64List? batch;
+    try {
+      batch = await _controls.takeNativeHevcTrace(textureId);
+    } on PlatformException catch (error) {
+      trace.event('traceError', error.code);
+    }
+    return trace.takeSample(profile.fps, batch);
+  }
 
   StreamDiagnostics readStats(
     List<StatsReport> reports,
@@ -494,10 +546,11 @@ final class _NativeHevcReceiver {
     return sample;
   }
 
-  Future<void> close() async {
+  Future<void> close({Future<void> Function()? flushTrace}) async {
     _closed = true;
     _keyframeTimer.cancel();
     wire.onMessage = null;
+    _benchmark?.interrupt('closed', _pending);
     _pending.waitForKeyFrame();
     try {
       await _tcp?.close();
@@ -505,65 +558,202 @@ final class _NativeHevcReceiver {
       await _openingTcp;
       await _decodeTask;
     } finally {
+      await flushTrace?.call();
       await _controls.closeNativeHevcDecoder(textureId);
     }
   }
 }
 
-/// Timing metadata for a single viewer. Only allocated for an opted-in trace.
+/// Metadata only. All Windows timestamps use the decoder's monotonic QPC clock.
+/// A submission can complete in a later batch than its assembled frame.
 final class _NativeHevcBenchmark {
-  static const _sampleCapacity = 512;
+  static final _qpc = ffi.DynamicLibrary.open('punk_windows_plugin.dll')
+      .lookupFunction<ffi.Int64 Function(), int Function()>(
+        'PunkTraceNowUs',
+        isLeaf: true,
+      );
+  static const _capacity = 2048;
+  final sessionUs = _qpc();
+  int now() => _qpc();
 
-  final _clock = Stopwatch()..start();
-  var _received = <Map<String, int>>[];
+  var _received = <Map<String, Object>>[];
   var _textures = <Map<String, int>>[];
+  var _outcomes = <Map<String, Object?>>[];
+  var _events = <Map<String, Object>>[];
   var _previousSequence = 0;
   var _missingSequences = 0;
   var _replacedPending = 0;
-  var _unrecordedEvents = 0;
+  var _lost = 0;
+  int? _decodingUs;
+  ({int sequence, int size, bool keyFrame, int firstUs})? _partial;
 
-  void receive(NativeHevcFrame frame, {required int replacedPending}) {
+  void event(String type, String reason, [int? sequence]) {
+    if (_events.length >= _capacity) {
+      _lost++;
+      return;
+    }
+    _events.add({
+      'type': type,
+      'reason': reason,
+      'atUs': now(),
+      'sequence': ?sequence,
+    });
+  }
+
+  void fragment(int sequence, int size, bool keyFrame, [int? firstUs]) {
+    final at = firstUs ?? now();
+    _discardPartial('superseded');
+    _partial = (
+      sequence: sequence,
+      size: size,
+      keyFrame: keyFrame,
+      firstUs: at,
+    );
+  }
+
+  void _discardPartial(String reason) {
+    final part = _partial;
+    if (part == null) return;
+    _partial = null;
+    if (_events.length >= _capacity) {
+      _lost++;
+      return;
+    }
+    _events.add({
+      'type': 'incomplete',
+      'reason': reason,
+      'atUs': now(),
+      'sequence': part.sequence,
+      'bytes': part.size,
+      'keyFrame': part.keyFrame,
+      'firstFragmentUs': part.firstUs,
+      'presented': false,
+    });
+  }
+
+  void interrupt(String reason, NativeHevcFrameBuffer queue) {
+    event('interrupt', reason);
+    _discardPartial(reason);
+    for (final sequence in queue.pendingSequences) {
+      finish(sequence, false, reason);
+    }
+  }
+
+  void overflow(int sequence, List<int> discarded) {
+    event('queueOverflow', 'pending', sequence);
+    _replacedPending += discarded.length;
+    for (final dropped in discarded) {
+      finish(dropped, false, 'queueOverflow');
+    }
+  }
+
+  void receive(NativeHevcFrame frame, bool usingDataChannel) {
+    final at = now();
+    final first = _partial?.firstUs;
+    _partial = null;
     if (_previousSequence > 0 && frame.sequence > _previousSequence) {
       _missingSequences += frame.sequence - _previousSequence - 1;
     }
     _previousSequence = math.max(_previousSequence, frame.sequence);
-    _replacedPending += replacedPending;
-    if (_received.length == _sampleCapacity) {
-      _unrecordedEvents++;
+    if (_received.length >= _capacity) {
+      _lost++;
       return;
     }
     _received.add({
       'sequence': frame.sequence,
       'sourceUs': frame.timestampUs,
-      'receivedUs': _clock.elapsedMicroseconds,
+      'receivedUs': at,
+      'firstFragmentUs': ?first,
+      'bytes': frame.data.length,
+      'keyFrame': frame.keyFrame,
+      'transport': usingDataChannel ? 'dataChannel' : 'tcp',
     });
   }
 
-  void textureReady(int sequence) {
-    if (_textures.length == _sampleCapacity) {
-      _unrecordedEvents++;
+  int? _decoding;
+  void startDecode(int sequence) {
+    _decoding = sequence;
+    _decodingUs = now();
+  }
+
+  void finish(int sequence, bool presented, String? reason) {
+    final at = now();
+    final started = sequence == _decoding ? _decodingUs : null;
+    if (started != null) {
+      _decoding = null;
+      _decodingUs = null;
+    }
+    if (_outcomes.length >= _capacity) {
+      _lost++;
       return;
     }
-    _textures.add({
+    _outcomes.add({
       'sequence': sequence,
-      'readyUs': _clock.elapsedMicroseconds,
+      'decodeStartUs': started,
+      'decodeEndUs': started == null ? null : at,
+      'presented': presented,
+      'reason': ?reason,
+      'atUs': at,
     });
+    if (presented) _textures.add({'sequence': sequence, 'readyUs': at});
   }
 
-  Map<String, Object> takeSample(int targetFps) {
+  Map<String, Object> takeSample(int targetFps, Int64List? batch) {
+    final native = <Map<String, int>>[];
+    final reads = <Map<String, Object>>[];
+    var unique = 0;
+    // See NativeHevcDecoder::State::RecordDecode and ReadTexture. Final word
+    // counts native events lost when the stats poll is delayed.
+    if (batch != null && batch.isNotEmpty) {
+      _lost += batch.last;
+      for (var i = 0; i < batch.length - 1;) {
+        if (batch[i++] == 1) {
+          native.add({
+            'sequence': batch[i++],
+            'startUs': batch[i++],
+            'endUs': batch[i++],
+            'processInputUs': batch[i++],
+            'drainUs': batch[i++],
+            'convertTextureUs': batch[i++],
+            'gpuWaitUs': batch[i++],
+            'outputs': batch[i++],
+            'outputSequence': batch[i++],
+            'textureId': batch[i++],
+          });
+        } else {
+          reads.add({
+            'readUs': batch[i++],
+            'textureId': batch[i++],
+            'sequence': batch[i++],
+            'unique': batch[i++] == 1,
+          });
+          if (reads.last['unique'] == true) unique++;
+        }
+      }
+    }
     final sample = <String, Object>{
+      'sessionUs': sessionUs,
+      'sampleUs': now(),
+      'clock': 'QPC-us',
       'targetFps': targetFps,
       'received': _received,
       'textures': _textures,
+      'outcomes': _outcomes,
+      'events': _events,
+      'native': native,
+      'reads': reads,
+      'uniqueTexturesRead': unique,
       'missingSequences': _missingSequences,
       'replacedPending': _replacedPending,
-      'unrecordedEvents': _unrecordedEvents,
+      'unrecordedEvents': _lost,
     };
     _received = [];
     _textures = [];
+    _outcomes = [];
+    _events = [];
     _missingSequences = 0;
     _replacedPending = 0;
-    _unrecordedEvents = 0;
+    _lost = 0;
     return sample;
   }
 }

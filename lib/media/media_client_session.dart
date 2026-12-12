@@ -14,6 +14,9 @@ final class MediaClientSession {
     required this._lanAddresses,
     required void Function() onClosed,
   }) : _nativeVideo = nativeVideo {
+    if (nativeVideo != null && (_benchmarkPath?.isNotEmpty ?? false)) {
+      _trace = _NativeHevcBenchmark();
+    }
     _connection = _MediaPeer(
       peer,
       onClosed: onClosed,
@@ -88,6 +91,8 @@ final class MediaClientSession {
   final _diagnostics = ValueNotifier<StreamDiagnostics?>(null);
   final _measurements = _MediaDiagnostics();
   final _benchmarkPath = Platform.environment['PUNK_BENCHMARK_TRACE'];
+  _NativeHevcBenchmark? _trace;
+  Future<void>? _traceWrite;
   static const _hostStatsTimeout = Duration(seconds: 3);
   Timer? _statsTimer;
   bool _readingStats = false;
@@ -123,6 +128,7 @@ final class MediaClientSession {
         throw StateError('Нативный видеопоток уже согласован');
       }
       final profile = _readNativeHevcAnswer(answer);
+      _trace?.event('answer', 'nativeHevc');
       const windows = WindowsDesktopControls();
       final textureId = await windows.createNativeHevcDecoder(
         width: profile.width,
@@ -140,7 +146,7 @@ final class MediaClientSession {
         directTcpAddress: _directHevcTcpLine.hasMatch(answer)
             ? _directTcpAddress
             : null,
-        traceCadence: _benchmarkPath != null,
+        benchmark: _trace,
         sendKeyFrameRequest: () => sendInput(_nativeHevcKeyframeRequest),
         onDirectTcpFailure: _fallbackToNativeDataChannel,
         onFirstFrame: () {
@@ -359,7 +365,7 @@ final class MediaClientSession {
         final sample = _readDiagnostics(reports);
         _diagnostics.value = sample;
         if (_benchmarkPath case final path? when sample != null) {
-          await _writeBenchmarkSample(path, sample, reports);
+          await (_traceWrite = _writeBenchmarkSample(path, sample, reports));
         }
       }
     } catch (_) {
@@ -400,7 +406,7 @@ final class MediaClientSession {
           .where((report) => report.type == 'codec' && report.id == codecId)
           .firstOrNull
           ?.values['sdpFmtpLine'];
-      final cadence = _nativeHevc?.readBenchmarkCadence();
+      final cadence = await _nativeHevc?.readBenchmarkCadence();
       final line = jsonEncode({
         'timeMs': DateTime.now().millisecondsSinceEpoch,
         'width': sample.width,
@@ -602,6 +608,17 @@ final class MediaClientSession {
     _diagnostics.dispose();
     await _videoBinding;
     await _renderer?.dispose();
-    await _nativeHevc?.close();
+    await _nativeHevc?.close(
+      flushTrace: _trace == null
+          ? null
+          : () async {
+              await _traceWrite;
+              await _writeBenchmarkSample(
+                _benchmarkPath!,
+                _nativeHevc!.readStats(const [], _hostStats),
+                const [],
+              );
+            },
+    );
   }
 }

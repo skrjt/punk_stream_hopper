@@ -29,11 +29,21 @@ void main() {
       keyFrame: false,
       data: Uint8List.fromList([1, 4, 6]),
     );
-    final received = client.frames.take(2).toList();
+    var clock = 0;
+    final headers = <(int, int, bool, int)>[];
+    final received = client
+        .readFrames(
+          nowUs: () => ++clock,
+          onHeader: (seq, length, key, time) =>
+              headers.add((seq, length, key, time)),
+        )
+        .take(2)
+        .toList();
     await host.send(first);
     await Future<void>.delayed(const Duration(milliseconds: 25));
     await host.send(second);
     final frames = await received;
+    expect(headers, [(1, 225000, true, 1), (2, 3, false, 2)]);
 
     expect(frames.map((frame) => frame.sequence), [1, 2]);
     expect(frames.map((frame) => frame.keyFrame), [true, false]);

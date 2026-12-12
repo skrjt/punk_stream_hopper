@@ -148,9 +148,18 @@ final class DirectHevcTcpConnection {
     await _socket.flush();
   }
 
-  Stream<NativeHevcFrame> get frames async* {
+  Stream<NativeHevcFrame> get frames => readFrames();
+
+  Stream<NativeHevcFrame> readFrames({
+    int Function()? nowUs,
+    void Function(int sequence, int size, bool keyFrame, int firstUs)? onHeader,
+  }) async* {
+    int? firstUs;
+    void markFirstByte() => firstUs = nowUs!();
     while (true) {
-      final header = ByteData.sublistView(await _read(_headerBytes));
+      final header = ByteData.sublistView(
+        await _read(_headerBytes, nowUs == null ? null : markFirstByte),
+      );
       final length = header.getUint32(0);
       final sequence = header.getUint32(4);
       final flags = header.getUint32(8);
@@ -161,6 +170,9 @@ final class DirectHevcTcpConnection {
           flags > 1 ||
           timestampUs < 0) {
         throw const FormatException('Некорректный кадр TCP-видеоканала');
+      }
+      if (firstUs != null) {
+        onHeader?.call(sequence, length, flags == 1, firstUs!);
       }
       yield (
         sequence: sequence,
@@ -176,7 +188,7 @@ final class DirectHevcTcpConnection {
     throw const FormatException('Лишние данные в TCP-видеоканале');
   }
 
-  Future<Uint8List> _read(int length) async {
+  Future<Uint8List> _read(int length, [void Function()? onFirstByte]) async {
     final data = Uint8List(length);
     var written = 0;
     while (written < length) {
@@ -187,6 +199,7 @@ final class DirectHevcTcpConnection {
         _chunk = _chunks.current;
         _chunkOffset = 0;
       }
+      if (written == 0) onFirstByte?.call();
       final count = min(length - written, _chunk.length - _chunkOffset);
       data.setRange(written, written + count, _chunk, _chunkOffset);
       written += count;
