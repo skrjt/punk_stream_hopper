@@ -314,13 +314,20 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
       for (key, value) in required {
         try check(VTSessionSetProperty(session, key: key, value: value), String(describing: key))
       }
-      let optional: [(CFString, CFTypeRef)] = [
+      var optional: [(CFString, CFTypeRef)] = [
         (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel),
         (kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: options.fps)),
         (kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: options.fps * 2)),
         (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue),
         (kVTCompressionPropertyKey_MaxFrameDelayCount, NSNumber(value: 1)),
       ]
+      if #available(macOS 15.0, *), options.fps == 120 {
+        // Per-frame spatial QP analysis can saturate the four-frame queue at 120 Hz.
+        optional.append((
+          kVTCompressionPropertyKey_SpatialAdaptiveQPLevel,
+          NSNumber(value: kVTQPModulationLevel_Disable)
+        ))
+      }
       for (key, value) in optional {
         let status = VTSessionSetProperty(session, key: key, value: value)
         if status != noErr { NSLog("Punk HEVC: %@ returned %d", key as String, status) }
