@@ -62,6 +62,7 @@ final class _NativeHevcSender {
   final DirectHevcTcpServer? tcpServer;
   final _sampleClock = Stopwatch()..start();
   final _keyframeClock = Stopwatch();
+  final _pending = NativeHevcFrameBuffer();
   RTCDataChannel? _wire;
   StreamSubscription<({Uint8List data, int timestampUs, bool keyFrame})>?
   _frames;
@@ -72,7 +73,6 @@ final class _NativeHevcSender {
   DirectHevcTcpConnection? _tcp;
   bool _closed = false;
   bool _usingDataChannel = false;
-  bool _needsKeyFrame = true;
   int _sequence = 0;
   int _encodedFrames = 0;
 
@@ -97,7 +97,7 @@ final class _NativeHevcSender {
     if (tcpServer == null || _closed || _usingDataChannel) return;
     _usingDataChannel = true;
     _tcp = null;
-    _needsKeyFrame = true;
+    _pending.waitForKeyFrame();
     unawaited(tcpServer!.close());
     if (_wire?.state == _nativeHevcOpen) _start();
     requestKeyFrame();
@@ -178,42 +178,54 @@ final class _NativeHevcSender {
       return;
     }
     _encodedFrames++;
-    if (_sending != null ||
-        frame.data.length > maxNativeHevcFrameBytes ||
-        frame.data.isEmpty) {
-      _needsKeyFrame = true;
-      requestKeyFrame();
-      return;
+    if (frame.data.length > maxNativeHevcFrameBytes || frame.data.isEmpty) {
+      _pending.waitForKeyFrame();
+    } else {
+      _pending.add(frame);
     }
-    if (_needsKeyFrame && !frame.keyFrame) {
-      requestKeyFrame();
-      return;
+    if (_pending.needsKeyFrame) requestKeyFrame();
+    if (_pending.isNotEmpty) _scheduleSend();
+  }
+
+  void _scheduleSend() {
+    _sending ??= _drainSender().whenComplete(() {
+      _sending = null;
+      if (!_closed && _pending.isNotEmpty) _scheduleSend();
+    });
+  }
+
+  Future<void> _drainSender() async {
+    while (!_closed && _pending.isNotEmpty) {
+      final tcp = _tcp;
+      final frame = _pending.removeFirst();
+      try {
+        if (tcp != null) {
+          await tcp.send(frame);
+        } else if (_wire case final wire? when wire.state == _nativeHevcOpen) {
+          await _sendPackets(wire, frame);
+        } else {
+          _pending.waitForKeyFrame();
+        }
+      } catch (error, stack) {
+        if (_closed) return;
+        if (tcp != null && _usingDataChannel) continue;
+        _pending.waitForKeyFrame();
+        onError(error, stack);
+        return;
+      }
     }
-    _needsKeyFrame = false;
-    final sending = tcp == null ? _sendPackets(wire!, frame) : tcp.send(frame);
-    _sending = sending
-        .catchError((Object error, StackTrace stack) {
-          if (!_closed && (tcp == null || !_usingDataChannel)) {
-            onError(error, stack);
-          }
-        })
-        .whenComplete(() => _sending = null);
   }
 
   Future<void> _sendPackets(RTCDataChannel wire, NativeHevcFrame frame) async {
-    try {
-      final buffered = await wire.getBufferedAmount();
-      if (buffered > 128 * 1024) {
-        _needsKeyFrame = true;
-        requestKeyFrame();
-        return;
-      }
-      for (final packet in nativeHevcPackets(frame)) {
-        if (_closed) return;
-        await wire.send(RTCDataChannelMessage.fromBinary(packet));
-      }
-    } catch (error, stack) {
-      if (!_closed) onError(error, stack);
+    final buffered = await wire.getBufferedAmount();
+    if (buffered > 128 * 1024) {
+      _pending.waitForKeyFrame();
+      requestKeyFrame();
+      return;
+    }
+    for (final packet in nativeHevcPackets(frame)) {
+      if (_closed) return;
+      await wire.send(RTCDataChannelMessage.fromBinary(packet));
     }
   }
 
@@ -247,6 +259,7 @@ final class _NativeHevcSender {
 
   Future<void> close() async {
     _closed = true;
+    _pending.waitForKeyFrame();
     _wire?.onDataChannelState = null;
     await tcpServer?.close();
     await _openingTcp;
@@ -298,9 +311,9 @@ final class _NativeHevcReceiver {
   final _assembler = NativeHevcAssembler();
   final _sampleClock = Stopwatch()..start();
   final _keyframeClock = Stopwatch();
+  final _pending = NativeHevcFrameBuffer();
   final _NativeHevcBenchmark? _benchmark;
   late final Timer _keyframeTimer;
-  NativeHevcFrame? _pending;
   Future<void>? _decodeTask;
   Future<void>? _openingTcp;
   DirectHevcTcpConnection? _tcp;
@@ -327,7 +340,7 @@ final class _NativeHevcReceiver {
   void useDataChannel() {
     if (_closed || _usingDataChannel) return;
     _usingDataChannel = true;
-    _pending = null;
+    _pending.waitForKeyFrame();
     _lastSubmitted = null;
     final connection = _tcp;
     _tcp = null;
@@ -365,9 +378,17 @@ final class _NativeHevcReceiver {
   void _receiveFrame(NativeHevcFrame frame) {
     if (_closed) return;
     _receivedBytes += frame.data.length;
-    _benchmark?.receive(frame, replacedPending: _pending != null);
-    _pending = frame;
-    _decodeTask ??= _drain().whenComplete(() => _decodeTask = null);
+    final discarded = _pending.add(frame);
+    _benchmark?.receive(frame, replacedPending: discarded);
+    if (_pending.needsKeyFrame) requestKeyFrame();
+    if (_pending.isNotEmpty) _scheduleDecode();
+  }
+
+  void _scheduleDecode() {
+    _decodeTask ??= _drain().whenComplete(() {
+      _decodeTask = null;
+      if (!_closed && _pending.isNotEmpty) _scheduleDecode();
+    });
   }
 
   void requestKeyFrame() {
@@ -383,9 +404,8 @@ final class _NativeHevcReceiver {
   }
 
   Future<void> _drain() async {
-    while (!_closed && _pending != null) {
-      final frame = _pending!;
-      _pending = null;
+    while (!_closed && _pending.isNotEmpty) {
+      final frame = _pending.removeFirst();
       final previous = _lastSubmitted;
       if (!frame.keyFrame &&
           (previous == null || frame.sequence != previous + 1)) {
@@ -414,12 +434,14 @@ final class _NativeHevcReceiver {
         if (_closed) return;
         if (error.code != 'windows_native_hevc_busy' &&
             error.code != 'windows_native_hevc_keyframe') {
+          _pending.waitForKeyFrame();
           onError(error, stack);
           return;
         }
         _lastSubmitted = null;
         requestKeyFrame();
       } catch (error, stack) {
+        _pending.waitForKeyFrame();
         if (!_closed) onError(error, stack);
         return;
       }
@@ -470,7 +492,7 @@ final class _NativeHevcReceiver {
     _closed = true;
     _keyframeTimer.cancel();
     wire.onMessage = null;
-    _pending = null;
+    _pending.waitForKeyFrame();
     try {
       await _tcp?.close();
       await _tcpFrames?.cancel();
@@ -494,12 +516,12 @@ final class _NativeHevcBenchmark {
   var _replacedPending = 0;
   var _unrecordedEvents = 0;
 
-  void receive(NativeHevcFrame frame, {required bool replacedPending}) {
+  void receive(NativeHevcFrame frame, {required int replacedPending}) {
     if (_previousSequence > 0 && frame.sequence > _previousSequence) {
       _missingSequences += frame.sequence - _previousSequence - 1;
     }
     _previousSequence = math.max(_previousSequence, frame.sequence);
-    if (replacedPending) _replacedPending++;
+    _replacedPending += replacedPending;
     if (_received.length == _sampleCapacity) {
       _unrecordedEvents++;
       return;

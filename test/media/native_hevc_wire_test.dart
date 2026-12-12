@@ -3,14 +3,43 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punk_stream_hopper/media/native_hevc_wire.dart';
 
-NativeHevcFrame _frame(int sequence, int size) => (
+NativeHevcFrame _frame(int sequence, int size, {bool? keyFrame}) => (
   sequence: sequence,
   timestampUs: sequence * 16667,
-  keyFrame: sequence.isOdd,
+  keyFrame: keyFrame ?? sequence.isOdd,
   data: Uint8List(size)..[0] = sequence,
 );
 
 void main() {
+  test('Буфер сохраняет порядок зависимых кадров при коротком всплеске', () {
+    final buffer = NativeHevcFrameBuffer()
+      ..add(_frame(1, 200))
+      ..add(_frame(2, 200))
+      ..add(_frame(3, 200, keyFrame: false));
+
+    expect(buffer.removeFirst().sequence, 1);
+    expect(buffer.add(_frame(4, 200)), 0);
+    expect(List.generate(3, (_) => buffer.removeFirst().sequence), [2, 3, 4]);
+    expect(buffer.isNotEmpty, isFalse);
+    expect(buffer.needsKeyFrame, isFalse);
+  });
+
+  test('После переполнения буфер возобновляется с ключевого кадра', () {
+    final buffer = NativeHevcFrameBuffer()
+      ..add(_frame(1, 200))
+      ..add(_frame(2, 200))
+      ..add(_frame(3, 200, keyFrame: false));
+
+    expect(buffer.add(_frame(4, 200)), 3);
+    expect(buffer.needsKeyFrame, isTrue);
+    buffer.add(_frame(5, 200, keyFrame: false));
+    expect(buffer.isNotEmpty, isFalse);
+    buffer.add(_frame(6, 200, keyFrame: true));
+    buffer.add(_frame(7, 200, keyFrame: false));
+    expect(List.generate(2, (_) => buffer.removeFirst().sequence), [6, 7]);
+    expect(buffer.needsKeyFrame, isFalse);
+  });
+
   test('Собирает фрагменты кадра в произвольном порядке без дубликатов', () {
     final frame = _frame(1, 150000);
     final packets = nativeHevcPackets(frame).toList();

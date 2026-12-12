@@ -228,7 +228,7 @@ class DesktopMedia {
           ? await peer.createDataChannel(
               _nativeHevcLabel,
               RTCDataChannelInit()
-                ..ordered = false
+                ..ordered = true
                 ..maxRetransmits = 0,
             )
           : null;

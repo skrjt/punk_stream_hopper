@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -12,6 +13,35 @@ typedef NativeHevcFrame = ({
   bool keyFrame,
   Uint8List data,
 });
+
+/// Buffers a short burst without dropping a frame that later frames reference.
+final class NativeHevcFrameBuffer {
+  static const _capacity = 3;
+  final _pending = Queue<NativeHevcFrame>();
+
+  bool _needsKeyFrame = true;
+  bool get needsKeyFrame => _needsKeyFrame;
+  bool get isNotEmpty => _pending.isNotEmpty;
+
+  int add(NativeHevcFrame frame) {
+    var discarded = 0;
+    if (_pending.length >= _capacity) {
+      discarded = _pending.length;
+      waitForKeyFrame();
+    }
+    if (_needsKeyFrame && !frame.keyFrame) return discarded;
+    _needsKeyFrame = false;
+    _pending.addLast(frame);
+    return discarded;
+  }
+
+  NativeHevcFrame removeFirst() => _pending.removeFirst();
+
+  void waitForKeyFrame() {
+    _needsKeyFrame = true;
+    _pending.clear();
+  }
+}
 
 Iterable<Uint8List> nativeHevcPackets(NativeHevcFrame frame) sync* {
   final size = frame.data.length;
