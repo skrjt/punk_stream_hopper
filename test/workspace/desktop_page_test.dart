@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:ui' show KeyData, KeyEventType;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -487,6 +489,40 @@ void main() {
       expect(surface, findsNothing);
     });
 
+    testWidgets('Windows запрашивает режим монитора окна', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('punk_stream_hopper/windows');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'viewerDisplay');
+        return {'width': 5120, 'height': 1440, 'refreshRate': 120};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await showWorkspace(tester);
+      await openPairing(tester);
+      await tester.enterText(invitation, 'punk://remote-invitation');
+      await selectSetting(
+        tester,
+        'Дисплей хоста',
+        'Отдельный виртуальный дисплей',
+      );
+      await selectSetting(
+        tester,
+        'Частота кадров',
+        'По частоте монитора (120 FPS)',
+      );
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
+
+      expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
+      expect(controller.connectionProfiles, [
+        (width: 5120, height: 1440, fps: 120),
+      ]);
+      expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
+    });
+
     testWidgets('Приглашение передаёт разрешение и FPS', (tester) async {
       await showWorkspace(tester);
       await openPairing(tester);
@@ -930,6 +966,57 @@ void main() {
         expect(surface, findsOneWidget);
       },
     );
+
+    testWidgets('Синхронизация фокуса не добавляет модификаторы к D', (
+      tester,
+    ) async {
+      controller.isConnected = true;
+      await showWorkspace(tester);
+      await tester.tap(surface);
+      await tester.pump();
+
+      void synchronizeKey(
+        KeyEventType type,
+        PhysicalKeyboardKey physical,
+        LogicalKeyboardKey logical,
+      ) {
+        tester.binding.platformDispatcher.onKeyData!(
+          KeyData(
+            timeStamp: Duration.zero,
+            type: type,
+            physical: physical.usbHidUsage,
+            logical: logical.keyId,
+            character: null,
+            synthesized: true,
+          ),
+        );
+      }
+
+      synchronizeKey(
+        KeyEventType.down,
+        PhysicalKeyboardKey.metaLeft,
+        LogicalKeyboardKey.metaLeft,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+      synchronizeKey(
+        KeyEventType.up,
+        PhysicalKeyboardKey.metaLeft,
+        LogicalKeyboardKey.metaLeft,
+      );
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      synchronizeKey(
+        KeyEventType.up,
+        PhysicalKeyboardKey.altLeft,
+        LogicalKeyboardKey.altLeft,
+      );
+      expect(controller.keys, [
+        (PhysicalKeyboardKey.keyD.usbHidUsage, true),
+        (PhysicalKeyboardKey.keyD.usbHidUsage, false),
+        (PhysicalKeyboardKey.altLeft.usbHidUsage, true),
+        (PhysicalKeyboardKey.altLeft.usbHidUsage, false),
+      ]);
+    });
 
     testWidgets('Передаёт повтор физической клавиши в активном кадре', (
       tester,

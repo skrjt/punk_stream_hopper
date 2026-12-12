@@ -84,6 +84,7 @@ class MacOsDesktopControls {
     required int width,
     required int height,
     required bool primary,
+    bool existing = false,
     int refreshRate = 60,
   }) async {
     final result = await _channel.invokeMapMethod<String, Object?>(
@@ -92,6 +93,7 @@ class MacOsDesktopControls {
         'width': width,
         'height': height,
         'primary': primary,
+        if (existing) 'existing': true,
         if (refreshRate != 60) 'refreshRate': refreshRate,
       },
     );

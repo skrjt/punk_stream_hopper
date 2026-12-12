@@ -31,21 +31,29 @@ using flutter::MethodCall;
 using flutter::MethodChannel;
 using flutter::MethodResult;
 
-struct PrimaryDisplay {
+struct DisplayMode {
   MONITORINFOEXW info{};
   DEVMODEW mode{};
 };
 
-std::optional<PrimaryDisplay> ReadPrimaryDisplay() {
-  const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-  PrimaryDisplay display;
+std::optional<DisplayMode> ReadDisplay(HMONITOR monitor) {
+  if (!monitor) return std::nullopt;
+  DisplayMode display;
   display.info.cbSize = sizeof(display.info);
   display.mode.dmSize = sizeof(display.mode);
-  if (!GetMonitorInfoW(primary, reinterpret_cast<MONITORINFO*>(&display.info)) ||
-      (display.info.dwFlags & MONITORINFOF_PRIMARY) == 0 ||
+  if (!GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO*>(&display.info)) ||
       !EnumDisplaySettingsW(display.info.szDevice, ENUM_CURRENT_SETTINGS,
                             &display.mode) ||
       display.mode.dmPelsWidth == 0 || display.mode.dmPelsHeight == 0) {
+    return std::nullopt;
+  }
+  return display;
+}
+
+std::optional<DisplayMode> ReadPrimaryDisplay() {
+  const auto display =
+      ReadDisplay(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+  if (!display || (display->info.dwFlags & MONITORINFOF_PRIMARY) == 0) {
     return std::nullopt;
   }
   return display;
@@ -81,7 +89,7 @@ std::string ToUtf8(const wchar_t* name) {
 }
 
 std::optional<DisplayGeometry> DescribeDisplay(
-    const std::optional<PrimaryDisplay>& display) {
+    const std::optional<DisplayMode>& display) {
   if (!display) {
     return std::nullopt;
   }
@@ -99,7 +107,7 @@ std::optional<DisplayGeometry> DescribeDisplay(
   };
 }
 
-bool MoveCursor(const std::optional<PrimaryDisplay>& display, double x, double y) {
+bool MoveCursor(const std::optional<DisplayMode>& display, double x, double y) {
   if (!display) {
     return false;
   }
@@ -292,6 +300,8 @@ class PunkWindowsPlugin : public flutter::Plugin {
       }
     } else if (method == "primaryDisplay") {
       HandlePrimaryDisplay(result);
+    } else if (method == "viewerDisplay") {
+      HandleViewerDisplay(result);
     } else {
       result.NotImplemented();
     }
@@ -423,7 +433,7 @@ class PunkWindowsPlugin : public flutter::Plugin {
     InputResult(moved && changed, result);
   }
 
-  bool CheckTarget(const std::optional<PrimaryDisplay>& display,
+  bool CheckTarget(const std::optional<DisplayMode>& display,
                    MethodResult<EncodableValue>& result) {
     if (input_.CheckInputTarget(DescribeDisplay(display))) {
       return true;
@@ -452,6 +462,27 @@ class PunkWindowsPlugin : public flutter::Plugin {
       return DisplayChanged(result);
     }
     result.Success();
+  }
+
+  void HandleViewerDisplay(MethodResult<EncodableValue>& result) {
+    auto* view = registrar_->GetView();
+    const HWND window = view ? GetAncestor(view->GetNativeWindow(), GA_ROOT)
+                             : nullptr;
+    const auto display = ReadDisplay(
+        window ? MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) : nullptr);
+    if (!display) {
+      result.Success();
+      return;
+    }
+    const auto& mode = display->mode;
+    result.Success(EncodableValue(EncodableMap{
+        {EncodableValue("width"),
+         EncodableValue(static_cast<std::int32_t>(mode.dmPelsWidth))},
+        {EncodableValue("height"),
+         EncodableValue(static_cast<std::int32_t>(mode.dmPelsHeight))},
+        {EncodableValue("refreshRate"),
+         EncodableValue(static_cast<std::int32_t>(mode.dmDisplayFrequency))},
+    }));
   }
 
   static void HandlePrimaryDisplay(MethodResult<EncodableValue>& result) {

@@ -14,6 +14,56 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
+    'macOS передаёт текущий основной экран',
+    (tester) async {
+      final platform = MacOsRemoteDesktopPlatform(
+        controls: const MacOsDesktopControls(),
+        discovery: null,
+      );
+      final mainDisplay = DynamicLibrary.open(
+        '/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics',
+      ).lookupFunction<Uint32 Function(), int Function()>('CGMainDisplayID');
+      HostSession? host;
+      MediaDesktopClientSession? client;
+      await tester.runAsync(() async {
+        final display = mainDisplay();
+        try {
+          final source = await platform.pinInputTarget(
+            (width: 1920, height: 1080),
+            StreamDisplayMode.existing,
+            refreshRate: 60,
+          );
+          expect(source.sourceId, '$display');
+          await platform.clearInputTarget();
+
+          host = await platform.startHosting((
+            width: 1920,
+            height: 1080,
+            fps: 30,
+          ));
+          final invite = host!.invitation;
+          final loopback = PairingInvitation.parse(
+            invite.code.replaceFirst(invite.endpoint.host, '127.0.0.1'),
+          );
+          client = await platform.connect(
+            loopback,
+            onClosed: () {},
+            displayMode: StreamDisplayMode.existing,
+          );
+          expect(client!.aspectRatioChanges.value, greaterThan(0));
+          expect(mainDisplay(), display);
+        } finally {
+          await client?.close();
+          await host?.close();
+          await platform.close();
+        }
+      });
+    },
+    skip: !Platform.isMacOS,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  testWidgets(
     'macOS получает первый кадр и отпускает клавишу при закрытии клиента',
     (tester) async {
       const controls = MacOsDesktopControls();

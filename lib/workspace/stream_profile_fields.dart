@@ -28,6 +28,7 @@ enum _Resolution {
 
 enum _FrameRate {
   automatic('Авто', null),
+  monitor('По частоте монитора', null),
   fps30('30 FPS', 30),
   fps60('60 FPS', 60),
   fps90('90 FPS', 90),
@@ -98,6 +99,7 @@ class StreamProfileFields extends StatefulWidget {
     this.desktopSize,
     this.enabled = true,
     this.allowHighFrameRate = false,
+    this.monitorFps,
     required this.onChanged,
     super.key,
   });
@@ -106,6 +108,7 @@ class StreamProfileFields extends StatefulWidget {
   final StreamDesktopSize? desktopSize;
   final bool enabled;
   final bool allowHighFrameRate;
+  final int? monitorFps;
   final ValueChanged<StreamProfileSelection> onChanged;
 
   @override
@@ -153,15 +156,24 @@ class _StreamProfileFieldsState extends State<StreamProfileFields> {
       _notify();
     },
     trailing: DropdownButtonFormField<_FrameRate>(
+      key: const ValueKey('streamVideoFrameRate'),
       initialValue: _frameRate,
       decoration: const InputDecoration(labelText: 'Частота кадров'),
       isExpanded: true,
       items: [
         for (final rate in _FrameRate.values)
-          if (widget.allowHighFrameRate ||
-              (rate.fps ?? 0) <= 60 ||
-              rate == _frameRate)
-            DropdownMenuItem(value: rate, child: Text(rate.label)),
+          if (rate == _frameRate ||
+              (rate == _FrameRate.monitor
+                  ? widget.monitorFps != null
+                  : widget.allowHighFrameRate || (rate.fps ?? 0) <= 60))
+            DropdownMenuItem(
+              value: rate,
+              child: Text(
+                rate == _FrameRate.monitor && widget.monitorFps != null
+                    ? '${rate.label} (${widget.monitorFps} FPS)'
+                    : rate.label,
+              ),
+            ),
       ],
       onChanged: widget.enabled
           ? (rate) {
@@ -176,7 +188,9 @@ class _StreamProfileFieldsState extends State<StreamProfileFields> {
   void _notify() => widget.onChanged(
     StreamProfileSelection(
       size: _resolution.size,
-      fps: _frameRate.fps,
+      fps: _frameRate == _FrameRate.monitor
+          ? widget.monitorFps
+          : _frameRate.fps,
       isValid: _resolution.isValid,
     ),
   );

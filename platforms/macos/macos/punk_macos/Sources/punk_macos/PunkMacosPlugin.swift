@@ -141,6 +141,7 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         return
       }
       let refreshRate = values["refreshRate"] as? Int ?? 60
+      let existing = values["existing"] as? Bool ?? false
       guard let width = values["width"] as? Int, let height = values["height"] as? Int,
         let primary = values["primary"] as? Bool,
         [60, 90, 120].contains(refreshRate),
@@ -153,12 +154,18 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
       Task { @MainActor in
         let capture = if benchmarkExistingDisplay {
           existingDisplayForBenchmark(width: width, height: height, refreshRate: refreshRate)
+        } else if existing {
+          await configureCurrentDisplay()
         } else {
           await configureDisplay(width: width, height: height, primary: primary,
                                  refreshRate: refreshRate)
         }
         guard let capture
         else {
+          if existing {
+            result(hostError("display", "Текущий основной экран недоступен для захвата."))
+            return
+          }
           result(hostError(
             "virtual_display", primary
               ? "macOS не удалось сделать виртуальный дисплей основным."
@@ -310,6 +317,27 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
       return (target, width, height)
     } catch {
       NSLog("Punk display enumeration: %@", error.localizedDescription)
+      return nil
+    }
+  }
+
+  @MainActor
+  @available(macOS 13.0, *)
+  private func configureCurrentDisplay() async -> (target: DisplayTarget, width: Int, height: Int)? {
+    let previous = virtualHost
+    stopHostingDisplay()
+    await previous?.process.close()
+
+    do {
+      let content = try await SCShareableContent.current
+      let id = CGMainDisplayID()
+      guard let target = DisplayTarget(id: id), let mode = CGDisplayCopyDisplayMode(id),
+        mode.pixelWidth > 0, mode.pixelHeight > 0,
+        content.displays.contains(where: { $0.displayID == id })
+      else { return nil }
+      return (target, mode.pixelWidth, mode.pixelHeight)
+    } catch {
+      NSLog("Punk main display enumeration: %@", error.localizedDescription)
       return nil
     }
   }

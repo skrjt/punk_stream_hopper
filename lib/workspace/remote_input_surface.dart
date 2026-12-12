@@ -149,6 +149,7 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
 
     final keyboard = HardwareKeyboard.instance;
     if (event is KeyDownEvent &&
+        !event.synthesized &&
         event.logicalKey == LogicalKeyboardKey.f12 &&
         keyboard.isControlPressed &&
         keyboard.isShiftPressed) {
@@ -158,7 +159,11 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
     }
 
     final usage = event.physicalKey.usbHidUsage;
-    if (event is KeyDownEvent && _pressedKeys.add(usage)) {
+    // Flutter may synthesize a press during focus synchronization. Only a
+    // physical press starts a remote key, but synthetic releases can clear it.
+    if (event is KeyDownEvent &&
+        !event.synthesized &&
+        _pressedKeys.add(usage)) {
       _controller.key(usage, true);
     } else if (event is KeyRepeatEvent && _pressedKeys.contains(usage)) {
       _controller.key(usage, true);

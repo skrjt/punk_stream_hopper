@@ -133,4 +133,21 @@ class WindowsDesktopControls {
     }
     throw const FormatException('Windows вернула неполные данные дисплея');
   }
+
+  /// Текущий режим монитора, на котором находится окно клиента.
+  Future<({int width, int height, int refreshRate})?> viewerDisplay() async {
+    final display = await _channel.invokeMapMethod<String, Object?>(
+      'viewerDisplay',
+    );
+    if (display
+        case {
+          'width': final int width,
+          'height': final int height,
+          'refreshRate': final int refreshRate,
+        }
+        when width > 0 && height > 0) {
+      return (width: width, height: height, refreshRate: refreshRate);
+    }
+    return null;
+  }
 }

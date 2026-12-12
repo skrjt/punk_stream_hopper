@@ -1,6 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException;
 import 'package:material_ui/material_ui.dart';
+import 'package:punk_windows/punk_windows.dart';
 import 'package:stream_core/stream_core.dart';
 
 import 'desktop_controller.dart';
@@ -10,7 +15,8 @@ import 'workspace_panel.dart';
 enum _DisplayChoice {
   automatic('Авто', null),
   primary('Основной дисплей', StreamDisplayMode.primary),
-  extended('Отдельный виртуальный дисплей', StreamDisplayMode.extended);
+  extended('Отдельный виртуальный дисплей', StreamDisplayMode.extended),
+  existing('Текущий основной экран', StreamDisplayMode.existing);
 
   const _DisplayChoice(this.label, this.mode);
 
@@ -47,12 +53,42 @@ class _PairingDialogState extends State<PairingDialog> {
   StreamDesktopSize? _desktopSize;
   bool _desktopSizeIsValid = true;
   StreamProfileSelection _video = const StreamProfileSelection();
+  ({int width, int height, int refreshRate})? _viewerMonitor;
 
-  bool get _hasValidSizes => _desktopSizeIsValid && _video.isValid;
+  bool get _windowsViewer => defaultTargetPlatform == TargetPlatform.windows;
+
+  int? get _monitorFps => switch (_viewerMonitor?.refreshRate) {
+    final rate? when rate >= 119 => 120,
+    final rate? when rate >= 89 => 90,
+    final rate? when rate > 1 => 60,
+    _ => null,
+  };
+
+  bool get _usesExistingScreen => _display == _DisplayChoice.existing;
+
+  bool get _hasValidSizes =>
+      (_usesExistingScreen || _desktopSizeIsValid) && _video.isValid;
 
   bool get _trusted {
     final address = widget.device?.address;
     return address != null && widget.controller.isTrustedDiscovered(address);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_windowsViewer) unawaited(_readViewerMonitor());
+  }
+
+  Future<void> _readViewerMonitor() async {
+    try {
+      final monitor = await const WindowsDesktopControls().viewerDisplay();
+      if (mounted && monitor != null) setState(() => _viewerMonitor = monitor);
+    } on MissingPluginException {
+      // Older Windows plugin builds can still use the Flutter display.
+    } on PlatformException {
+      // The window's monitor can disappear while opening the dialog.
+    }
   }
 
   @override
@@ -182,11 +218,12 @@ class _PairingDialogState extends State<PairingDialog> {
         const SizedBox(height: 14),
         DropdownButtonFormField<_DisplayChoice>(
           initialValue: _display,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'Дисплей хоста',
-            helperText:
-                'Windows-хост передаёт основной экран. Отдельный виртуальный '
-                'дисплей доступен на macOS.',
+            helperText: _usesExistingScreen
+                ? 'Режим экрана задаётся в настройках хоста.'
+                : 'Windows-хост передаёт основной экран. Отдельный виртуальный '
+                      'дисплей доступен на macOS.',
             helperMaxLines: 3,
           ),
           isExpanded: true,
@@ -203,21 +240,33 @@ class _PairingDialogState extends State<PairingDialog> {
                   if (option != null) setState(() => _display = option);
                 },
         ),
-        const SizedBox(height: 14),
-        StreamDesktopSizeFields(
-          key: const ValueKey('connectionDesktopSizeFields'),
-          viewerSize: _viewerDesktopSize(),
-          enabled: !_isConnecting,
-          onChanged: (size, isValid) => setState(() {
-            _desktopSize = size;
-            _desktopSizeIsValid = isValid;
-          }),
+        Visibility(
+          visible: !_usesExistingScreen,
+          maintainState: true,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: StreamDesktopSizeFields(
+              key: const ValueKey('connectionDesktopSizeFields'),
+              viewerSize: _viewerDesktopSize(),
+              enabled: !_isConnecting && !_usesExistingScreen,
+              onChanged: (size, isValid) => setState(() {
+                _desktopSize = size;
+                _desktopSizeIsValid = isValid;
+              }),
+            ),
+          ),
         ),
         const SizedBox(height: 14),
         StreamProfileFields(
           key: const ValueKey('connectionStreamProfile'),
-          desktopSize: _desktopSizeIsValid ? _desktopSize : null,
+          desktopSize: _usesExistingScreen
+              ? _viewerDesktopSize()
+              : _desktopSizeIsValid
+              ? _desktopSize
+              : null,
           enabled: !_isConnecting,
+          allowHighFrameRate: _windowsViewer,
+          monitorFps: _monitorFps,
           onChanged: (video) => setState(() => _video = video),
         ),
         const SizedBox(height: 14),
@@ -264,8 +313,9 @@ class _PairingDialogState extends State<PairingDialog> {
         (_useInvitation && invitation.isEmpty)) {
       return;
     }
-    final desktopSize = _desktopSize ?? _viewerDesktopSize();
-    final profile = _video.resolve(desktopSize);
+    final viewerSize = _viewerDesktopSize();
+    final desktopSize = _usesExistingScreen ? null : _desktopSize ?? viewerSize;
+    final profile = _video.resolve(desktopSize ?? viewerSize);
     setState(() {
       _isConnecting = true;
       _errorMessage = null;
@@ -305,9 +355,10 @@ class _PairingDialogState extends State<PairingDialog> {
 
   StreamDesktopSize _viewerDesktopSize() {
     final pixels = View.of(context).display.size;
+    final monitor = _viewerMonitor;
     final profile = viewerStreamProfile(
-      width: pixels.width,
-      height: pixels.height,
+      width: monitor?.width.toDouble() ?? pixels.width,
+      height: monitor?.height.toDouble() ?? pixels.height,
     );
     return (width: profile.width, height: profile.height);
   }

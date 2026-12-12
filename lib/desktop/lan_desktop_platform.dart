@@ -136,11 +136,19 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     final lanSource = lanOnly
         ? await _localRouteAddress(invitation.endpoint)
         : null;
-    final encoding = _viewerEncoding(profile, desktop);
+    final requestedEncoding = _viewerEncoding(profile, desktop);
     final nativeHevc =
         Platform.isWindows &&
         await supportsNativeHevc(invitation) &&
-        await _canDecodeNativeHevc(encoding ?? automaticStreamQuality);
+        await _canDecodeNativeHevc(requestedEncoding ?? automaticStreamQuality);
+    final encoding =
+        !nativeHevc && requestedEncoding != null && requestedEncoding.fps > 60
+        ? (
+            width: requestedEncoding.width,
+            height: requestedEncoding.height,
+            fps: 60,
+          )
+        : requestedEncoding;
     final directTcp =
         nativeHevc && await _canUseDirectTcp(invitation.endpoint, lanSource);
     final session =

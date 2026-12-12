@@ -121,20 +121,19 @@ BOOL PunkVirtualDisplaySupportsGeometry(uint32_t pixelWidth, uint32_t pixelHeigh
     return fail(error, 3, @"macOS не создала настройки виртуального дисплея.");
   }
   NSMutableArray<CGVirtualDisplayMode *> *modes = [NSMutableArray arrayWithObject:mode];
-  if (refreshRate > 60) {
-    CGVirtualDisplayMode *fallback = [[modeType alloc]
-        initWithWidth:pixelWidth height:pixelHeight refreshRate:60.0];
-    if (fallback) [modes insertObject:fallback atIndex:0];
-  }
-  for (uint32_t scale = 3; scale > 1; --scale) {
-    uint32_t width = (pixelWidth * scale / 4) & ~1u;
-    const uint32_t height = (pixelHeight * scale / 4) & ~1u;
-    // Keep an optional mode from causing WindowServer to reject the display.
-    if (width == 3840) width = 3838;
-    if (!PunkVirtualDisplaySupportsGeometry(width, height)) continue;
-    CGVirtualDisplayMode *lowerMode = [[modeType alloc]
-        initWithWidth:width height:height refreshRate:60.0];
-    if (lowerMode) [modes addObject:lowerMode];
+  // On macOS 26, WindowServer can compose at 60 Hz with a 120 Hz mode active
+  // when the same virtual display also advertises 60 Hz modes.
+  if (refreshRate == 60) {
+    for (uint32_t scale = 3; scale > 1; --scale) {
+      uint32_t width = (pixelWidth * scale / 4) & ~1u;
+      const uint32_t height = (pixelHeight * scale / 4) & ~1u;
+      // Keep an optional mode from causing WindowServer to reject the display.
+      if (width == 3840) width = 3838;
+      if (!PunkVirtualDisplaySupportsGeometry(width, height)) continue;
+      CGVirtualDisplayMode *lowerMode = [[modeType alloc]
+          initWithWidth:width height:height refreshRate:60.0];
+      if (lowerMode) [modes addObject:lowerMode];
+    }
   }
   settings.modes = modes;
   // An ultrawide remote desktop needs its full workspace in points.

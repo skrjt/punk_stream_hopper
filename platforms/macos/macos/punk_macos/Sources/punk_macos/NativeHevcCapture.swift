@@ -143,7 +143,6 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
   }
 
   private static let pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-  private static let maximumInFlight = 3
   private static let maximumPendingFrames = 2
 
   private struct EncodeResult {
@@ -156,6 +155,9 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
   var probeIntervalFPS: Int?
   var probeDepth: Int?
   var probeInFlight: Int?
+  private var maximumInFlight: Int {
+    probeInFlight ?? (options.fps == 120 ? 4 : 3)
+  }
   private var counts = CaptureCounts()
   private var submittedAt: [Int64: UInt64] = [:]
 
@@ -213,7 +215,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
     configuration.height = options.height
     configuration.minimumFrameInterval = captureInterval()
     configuration.pixelFormat = Self.pixelFormat
-    configuration.queueDepth = probeDepth ?? (Self.maximumInFlight + 1)
+    configuration.queueDepth = probeDepth ?? (maximumInFlight + 1)
     configuration.showsCursor = true
     let filter = SCContentFilter(display: display, excludingWindows: [])
     let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
@@ -228,7 +230,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
     }
     if options.fps > 60 || ProcessInfo.processInfo.environment["PUNK_HEVC_CAPTURE_DISPLAY_RATE"] == "1",
        let refresh = CGDisplayCopyDisplayMode(options.displayID)?.refreshRate,
-       refresh > 0, refresh <= Double(options.fps) {
+       refresh > 0, refresh <= Double(options.fps) + 0.5 {
       NSLog("Punk HEVC capture follows display refresh: %.2f Hz", refresh)
       return .zero
     }
@@ -359,7 +361,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
       return
     }
     if probeIntervalFPS != nil { counts.complete += 1 }
-    guard inFlight.count < (probeInFlight ?? Self.maximumInFlight) else {
+    guard inFlight.count < maximumInFlight else {
       if probeIntervalFPS != nil { counts.inFlightDrops += 1 }
       return
     }

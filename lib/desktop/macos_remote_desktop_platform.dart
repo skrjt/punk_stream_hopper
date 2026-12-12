@@ -52,6 +52,7 @@ final class MacOsRemoteDesktopPlatform
     width: size.width,
     height: size.height,
     primary: displayMode == StreamDisplayMode.primary,
+    existing: displayMode == StreamDisplayMode.existing,
     refreshRate: refreshRate,
   );
 

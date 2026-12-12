@@ -188,7 +188,9 @@ final class DesktopInput {
 
   private func post(_ event: CGEvent?) {
     guard let event else { return }
-    let managedModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
+    let managedModifiers: CGEventFlags = [
+      .maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn,
+    ]
     event.flags = keys.reduce(into: event.flags.subtracting(managedModifiers)) { flags, code in
       if let modifier = modifierFlag(for: code) { flags.formUnion(modifier) }
     }

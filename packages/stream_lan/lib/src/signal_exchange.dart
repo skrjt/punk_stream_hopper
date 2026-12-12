@@ -431,6 +431,7 @@ StreamDisplayMode? _readDisplayMode(Map<String, Object?> fields) =>
       null when !fields.containsKey('displayMode') => null,
       'primary' => StreamDisplayMode.primary,
       'extended' => StreamDisplayMode.extended,
+      'existing' => StreamDisplayMode.existing,
       _ => throw const FormatException('Некорректный режим дисплея'),
     };
 
