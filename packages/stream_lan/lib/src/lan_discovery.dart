@@ -57,7 +57,7 @@ int _addressPriority(LanInterface candidate) {
 
 /// Обнаружение устройств по объявлениям в одном сегменте локальной сети
 final class LanDiscovery {
-  LanDiscovery._(this._receiver, this._multicastSender, this._broadcastSender) {
+  LanDiscovery._(this._receiver, this._fixedInterface) {
     _events = _receiver.listen(_onEvent, onError: _devices.addError);
     _heartbeat = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
@@ -68,8 +68,14 @@ final class LanDiscovery {
   static final _random = Random.secure();
 
   final RawDatagramSocket _receiver;
-  final RawDatagramSocket? _multicastSender;
-  final RawDatagramSocket? _broadcastSender;
+  // IP_BOUND_IF из <netinet/in.h>. Закрепляет отправку за интерфейсом macOS.
+  static const _darwinBoundInterface = 25;
+
+  final LanInterface? _fixedInterface;
+  LanInterface? _joinedInterface;
+  bool _joinedMulticast = false;
+  bool _refreshing = false;
+  Future<void>? _withdrawal;
   final _directory = LanDirectory();
   final _devices = StreamController<List<LanDevice>>();
   late final StreamSubscription<RawSocketEvent> _events;
@@ -81,64 +87,38 @@ final class LanDiscovery {
 
   /// Слушает общий порт, а отправку ведёт через отдельные сокеты.
   static Future<LanDiscovery> start({LanInterface? interface}) async {
-    final preferred =
-        interface ??
-        await preferredLanInterface().onError<SocketException>((_, _) => null);
     final receiver = await RawDatagramSocket.bind(
       InternetAddress.anyIPv4,
       _port,
       reuseAddress: true,
       reusePort: Platform.isMacOS,
     );
-    RawDatagramSocket? multicastSender;
-    try {
-      try {
-        receiver.joinMulticast(_group, preferred?.network);
-      } on SocketException {
-        // Этот сокет уже может принимать широковещательные пакеты.
-      }
-      final address = preferred?.address ?? InternetAddress.anyIPv4;
-      multicastSender = await _openSender(address, (socket) {
-        socket.multicastHops = 1;
-        if (preferred == null) return;
-        socket.setRawOption(
-          RawSocketOption(
-            RawSocketOption.levelIPv4,
-            RawSocketOption.IPv4MulticastInterface,
-            preferred.address.rawAddress,
-          ),
-        );
-      });
-      final broadcastSender = await _openSender(address, (socket) {
-        socket.broadcastEnabled = true;
-      });
-      return LanDiscovery._(receiver, multicastSender, broadcastSender);
-    } catch (_) {
-      multicastSender?.close();
-      receiver.close();
-      rethrow;
-    }
+    final discovery = LanDiscovery._(receiver, interface);
+    discovery._refresh();
+    return discovery;
   }
 
-  static Future<RawDatagramSocket?> _openSender(
-    InternetAddress address,
-    void Function(RawDatagramSocket) configure,
-  ) async {
-    RawDatagramSocket? socket;
+  void _updateMulticastMembership(LanInterface? interface) {
+    final previous = _joinedInterface;
+    if (_joinedMulticast &&
+        previous?.network.index == interface?.network.index &&
+        previous?.address == interface?.address) {
+      return;
+    }
+    if (_joinedMulticast) {
+      try {
+        _receiver.leaveMulticast(_group, previous?.network);
+      } on SocketException {
+        // При отключении интерфейса ОС могла уже удалить подписку.
+      }
+    }
+    _joinedMulticast = false;
+    _joinedInterface = interface;
     try {
-      socket = await RawDatagramSocket.bind(address, 0);
-      configure(socket);
-      socket.readEventsEnabled = false;
-      socket.writeEventsEnabled = false;
-      return socket;
+      _receiver.joinMulticast(_group, interface?.network);
+      _joinedMulticast = true;
     } on SocketException {
-      socket?.close();
-      return address == InternetAddress.anyIPv4
-          ? null
-          : _openSender(InternetAddress.anyIPv4, configure);
-    } catch (_) {
-      socket?.close();
-      rethrow;
+      // Пока доступен широковещательный приём, повторим подписку на следующем такте.
     }
   }
 
@@ -190,7 +170,7 @@ final class LanDiscovery {
       presence: announcement.presence,
     );
     _directory.observe(packet, announcement.address, now);
-    _send(packet);
+    _withdrawal = _withdraw(packet);
     _publish(now);
   }
 
@@ -201,8 +181,7 @@ final class LanDiscovery {
     _closed = true;
     _heartbeat.cancel();
     _receiver.close();
-    _multicastSender?.close();
-    _broadcastSender?.close();
+    await _withdrawal;
     await _events.cancel();
     // Поток может закрываться до появления первого подписчика
     unawaited(_devices.close());
@@ -222,7 +201,7 @@ final class LanDiscovery {
   }
 
   void _refresh() {
-    if (_announcement case final announcement?) _send(announcement.packet);
+    if (!_refreshing) unawaited(_refreshNetwork());
     _publish(DateTime.now());
   }
 
@@ -238,26 +217,96 @@ final class LanDiscovery {
     );
   }
 
-  void _send(Uint8List packet) {
-    // На разных сетях может быть доступен только один из способов доставки.
-    final multicastError = _trySend(_multicastSender, packet, _group);
-    final broadcastError = _trySend(_broadcastSender, packet, _broadcast);
-    final failed = multicastError != null && broadcastError != null;
-    if (failed && !_sendFailed) _devices.addError(multicastError);
-    _sendFailed = failed;
+  Future<void> _refreshNetwork() async {
+    _refreshing = true;
+    try {
+      final interface = _fixedInterface ?? await preferredLanInterface();
+      if (_closed) return;
+      _updateMulticastMembership(interface);
+      final announcement = _announcement;
+      if (announcement == null) return;
+      bool isCurrent() => !_closed && identical(_announcement, announcement);
+      final sent = await _send(announcement.packet, interface, isCurrent);
+      if (isCurrent()) {
+        if (!sent && !_sendFailed) {
+          _devices.addError(
+            const SocketException('Не удалось отправить объявление хоста'),
+          );
+        }
+        _sendFailed = !sent;
+      }
+    } on SocketException catch (error) {
+      if (!_closed && !_sendFailed) _devices.addError(error);
+      _sendFailed = true;
+    } finally {
+      _refreshing = false;
+    }
   }
 
-  SocketException? _trySend(
-    RawDatagramSocket? sender,
+  Future<void> _withdraw(Uint8List packet) async {
+    // Без подписки на multicast интерфейс всё ещё может принимать broadcast.
+    final interface = _fixedInterface ?? _joinedInterface;
+    await _send(packet, interface, () => true);
+  }
+
+  Future<bool> _send(
     Uint8List packet,
+    LanInterface? interface,
+    bool Function() isCurrent,
+  ) async {
+    final results = await Future.wait([
+      _sendTo(packet, interface, _group, isCurrent),
+      _sendTo(packet, interface, _broadcast, isCurrent),
+    ]);
+    return results.contains(true);
+  }
+
+  Future<bool> _sendTo(
+    Uint8List packet,
+    LanInterface? interface,
     InternetAddress destination,
-  ) {
+    bool Function() isCurrent,
+  ) async {
+    RawDatagramSocket? socket;
     try {
-      if (sender?.send(packet, destination, _port) == packet.length)
-        return null;
-      return const SocketException('Не удалось отправить объявление хоста');
-    } on SocketException catch (error) {
-      return error;
+      socket = await RawDatagramSocket.bind(
+        interface?.address ?? InternetAddress.anyIPv4,
+        0,
+      );
+      if (!isCurrent()) return false;
+      if (Platform.isMacOS && interface != null) {
+        socket.setRawOption(
+          RawSocketOption.fromInt(
+            RawSocketOption.levelIPv4,
+            _darwinBoundInterface,
+            interface.network.index,
+          ),
+        );
+      }
+      if (destination == _group) {
+        socket.multicastHops = 1;
+        if (interface != null) {
+          socket.setRawOption(
+            RawSocketOption(
+              RawSocketOption.levelIPv4,
+              RawSocketOption.IPv4MulticastInterface,
+              interface.address.rawAddress,
+            ),
+          );
+        }
+      } else {
+        socket.broadcastEnabled = true;
+      }
+      // Ошибка send() может прийти через поток событий и закрыть сокет.
+      // Следующее объявление использует новые сокеты.
+      socket.readEventsEnabled = false;
+      socket.writeEventsEnabled = false;
+      socket.listen(null, onError: (Object _) {});
+      return socket.send(packet, destination, _port) == packet.length;
+    } on SocketException {
+      return false;
+    } finally {
+      socket?.close();
     }
   }
 }
