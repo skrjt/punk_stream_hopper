@@ -60,9 +60,7 @@ Size? _viewerDisplay() =>
 
 Future<LanDiscovery?> _openDiscovery() async {
   try {
-    return await LanDiscovery.start(
-      interface: Platform.isMacOS ? await preferredLanInterface() : null,
-    );
+    return await LanDiscovery.start();
   } on SocketException catch (error) {
     stderr.writeln('Обнаружение недоступно (${error.osError?.errorCode})');
     return null;
