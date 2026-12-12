@@ -432,6 +432,7 @@ StreamDisplayMode? _readDisplayMode(Map<String, Object?> fields) =>
       'primary' => StreamDisplayMode.primary,
       'extended' => StreamDisplayMode.extended,
       'existing' => StreamDisplayMode.existing,
+      'virtualPrimary' => StreamDisplayMode.virtualPrimary,
       _ => throw const FormatException('Некорректный режим дисплея'),
     };
 

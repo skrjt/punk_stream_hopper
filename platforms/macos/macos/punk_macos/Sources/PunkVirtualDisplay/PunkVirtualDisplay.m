@@ -99,8 +99,10 @@ BOOL PunkVirtualDisplaySupportsGeometry(uint32_t pixelWidth, uint32_t pixelHeigh
   descriptor.queue = dispatch_queue_create("dev.punk.virtualDisplay", DISPATCH_QUEUE_SERIAL);
   descriptor.name = @"Punk Stream Hopper";
   descriptor.vendorID = 0x5053;
-  descriptor.productID = 0x6000 + pixelHeight;
-  uint32_t serialNumber = arc4random_uniform(UINT32_MAX - 1) + 1;
+  // A host has one virtual display. Reuse its identity so macOS can reuse the
+  // display's ColorSync profile when the client reconnects or changes mode.
+  descriptor.productID = 0x6000;
+  const uint32_t serialNumber = 1;
   descriptor.serialNum = serialNumber;
   if ([descriptor respondsToSelector:@selector(setSerialNumber:)]) {
     descriptor.serialNumber = serialNumber;

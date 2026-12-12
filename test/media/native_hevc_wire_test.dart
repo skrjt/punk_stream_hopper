@@ -11,6 +11,43 @@ NativeHevcFrame _frame(int sequence, int size, {bool? keyFrame}) => (
 );
 
 void main() {
+  test('Короткий всплеск SCTP пережидается без сброса кадра', () async {
+    var polls = 0;
+    expect(
+      await waitForNativeHevcSendWindow(
+        bufferedAmount: () async => ++polls == 1 ? 160 * 1024 : 64 * 1024,
+        isOpen: () => true,
+        budget: const Duration(milliseconds: 100),
+      ),
+      isTrue,
+    );
+    expect(polls, 2);
+  });
+
+  test('Перегруженный или закрытый канал не задерживает очередь', () async {
+    expect(
+      await waitForNativeHevcSendWindow(
+        bufferedAmount: () async => 160 * 1024,
+        isOpen: () => true,
+        budget: Duration.zero,
+      ),
+      isFalse,
+    );
+
+    var open = true;
+    expect(
+      await waitForNativeHevcSendWindow(
+        bufferedAmount: () async {
+          open = false;
+          return 0;
+        },
+        isOpen: () => open,
+        budget: const Duration(milliseconds: 100),
+      ),
+      isFalse,
+    );
+  });
+
   test('Буфер сохраняет порядок зависимых кадров при коротком всплеске', () {
     final buffer = NativeHevcFrameBuffer()
       ..add(_frame(1, 200))

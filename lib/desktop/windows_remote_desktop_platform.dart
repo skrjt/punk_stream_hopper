@@ -25,7 +25,8 @@ final class WindowsRemoteDesktopPlatform
     StreamDisplayMode displayMode, {
     required int refreshRate,
   }) async {
-    if (displayMode == StreamDisplayMode.extended) {
+    if (displayMode == StreamDisplayMode.extended ||
+        displayMode == StreamDisplayMode.virtualPrimary) {
       throw const SignalException(HttpStatus.notImplemented);
     }
     final display = await _controls.primaryDisplay();

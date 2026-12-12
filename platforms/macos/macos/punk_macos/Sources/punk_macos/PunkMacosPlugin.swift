@@ -10,7 +10,7 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
     let id: CGDirectDisplayID
     let width: Int
     let height: Int
-    let primary: Bool
+    let layout: VirtualDisplayLayout
     let refreshRate: Int
   }
 
@@ -75,8 +75,8 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
   }
 
   @objc private func screenParametersChanged(_ notification: Notification) {
-    let primaryLost = virtualHost.map { $0.primary && !isPrimaryWorkspace($0.id) } ?? false
-    if input.hasTarget && (!input.targetIsCurrent || primaryLost) {
+    let layoutLost = virtualHost.map { !$0.layout.matches($0.id) } ?? false
+    if input.hasTarget && (!input.targetIsCurrent || layoutLost) {
       input.clearTarget()
       if #available(macOS 13.0, *) {
         (nativeHevcEvents as? NativeHevcCaptureChannel)?.stop()
@@ -142,6 +142,7 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
       }
       let refreshRate = values["refreshRate"] as? Int ?? 60
       let existing = values["existing"] as? Bool ?? false
+      let mirror = values["mirror"] as? Bool ?? true
       guard let width = values["width"] as? Int, let height = values["height"] as? Int,
         let primary = values["primary"] as? Bool,
         [60, 90, 120].contains(refreshRate),
@@ -151,13 +152,14 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         result(hostError("display", "Некорректные параметры дисплея."))
         return
       }
+      let layout: VirtualDisplayLayout = primary ? (mirror ? .mirrored : .unmirrored) : .extended
       Task { @MainActor in
         let capture = if benchmarkExistingDisplay {
           existingDisplayForBenchmark(width: width, height: height, refreshRate: refreshRate)
         } else if existing {
           await configureCurrentDisplay()
         } else {
-          await configureDisplay(width: width, height: height, primary: primary,
+          await configureDisplay(width: width, height: height, layout: layout,
                                  refreshRate: refreshRate)
         }
         guard let capture
@@ -252,7 +254,9 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
 
   @available(macOS 13.0, *)
   @MainActor
-  private func configureDisplay(width: Int, height: Int, primary: Bool, refreshRate: Int) async -> (
+  private func configureDisplay(
+    width: Int, height: Int, layout: VirtualDisplayLayout, refreshRate: Int
+  ) async -> (
     target: DisplayTarget, width: Int, height: Int
   )? {
     let previous = virtualHost
@@ -273,16 +277,16 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
       else { break }
       do {
         let process = try VirtualDisplayProcess(
-          width: pixelWidth, height: pixelHeight, primary: primary, refreshRate: refreshRate)
+          width: pixelWidth, height: pixelHeight, layout: layout, refreshRate: refreshRate)
         if let id = try await process.displayID() {
           let configured = VirtualHost(
-            process: process, id: id, width: pixelWidth, height: pixelHeight, primary: primary,
+            process: process, id: id, width: pixelWidth, height: pixelHeight, layout: layout,
             refreshRate: refreshRate)
           for _ in 0..<12 {
             if let capture = await captureTarget(virtual: configured) {
               virtualHost = configured
-              NSLog("Punk virtual display ready: id=%u %dx%d @ %d Hz primary=%d",
-                id, pixelWidth, pixelHeight, refreshRate, primary ? 1 : 0)
+              NSLog("Punk virtual display ready: id=%u %dx%d @ %d Hz layout=%@",
+                id, pixelWidth, pixelHeight, refreshRate, layout.rawValue)
               return capture
             }
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -305,7 +309,7 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
       let content = try await SCShareableContent.current
       let id = virtual.id
       guard let screen = content.displays.first(where: { $0.displayID == id }),
-        let target = DisplayTarget(id: id), !virtual.primary || isPrimaryWorkspace(id)
+        let target = DisplayTarget(id: id), virtual.layout.matches(id)
       else { return nil }
       let width = Int((Double(screen.width) * target.pixelScale).rounded())
       let height = Int((Double(screen.height) * target.pixelScale).rounded())

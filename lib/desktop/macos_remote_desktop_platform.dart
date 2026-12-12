@@ -51,7 +51,10 @@ final class MacOsRemoteDesktopPlatform
   }) => _controls.pinInputTarget(
     width: size.width,
     height: size.height,
-    primary: displayMode == StreamDisplayMode.primary,
+    primary:
+        displayMode == StreamDisplayMode.primary ||
+        displayMode == StreamDisplayMode.virtualPrimary,
+    mirror: displayMode != StreamDisplayMode.virtualPrimary,
     existing: displayMode == StreamDisplayMode.existing,
     refreshRate: refreshRate,
   );

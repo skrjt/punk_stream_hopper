@@ -15,6 +15,10 @@ import 'workspace_panel.dart';
 enum _DisplayChoice {
   automatic('Авто', null),
   primary('Основной дисплей', StreamDisplayMode.primary),
+  virtualPrimary(
+    'Основной виртуальный без зеркала',
+    StreamDisplayMode.virtualPrimary,
+  ),
   extended('Отдельный виртуальный дисплей', StreamDisplayMode.extended),
   existing('Текущий основной экран', StreamDisplayMode.existing);
 
@@ -222,6 +226,9 @@ class _PairingDialogState extends State<PairingDialog> {
             labelText: 'Дисплей хоста',
             helperText: _usesExistingScreen
                 ? 'Режим экрана задаётся в настройках хоста.'
+                : _display == _DisplayChoice.virtualPrimary
+                ? 'На время сеанса виртуальный экран становится основным на Mac. '
+                      'Подключённые мониторы остаются отдельными экранами.'
                 : 'Windows-хост передаёт основной экран. Отдельный виртуальный '
                       'дисплей доступен на macOS.',
             helperMaxLines: 3,

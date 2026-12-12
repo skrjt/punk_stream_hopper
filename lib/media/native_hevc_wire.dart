@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -6,6 +7,8 @@ const maxNativeHevcFrameBytes = 2 * 1024 * 1024;
 const _headerBytes = 20;
 const _fragmentBytes = 48 * 1024 - _headerBytes;
 const _wireVersion = 1;
+const _sctpBufferLimit = 128 * 1024;
+const _sctpPollInterval = Duration(milliseconds: 2);
 
 typedef NativeHevcFrame = ({
   int sequence,
@@ -41,6 +44,29 @@ final class NativeHevcFrameBuffer {
     _needsKeyFrame = true;
     _pending.clear();
   }
+}
+
+/// Waits briefly for a transport burst to drain before restarting the GOP.
+Future<bool> waitForNativeHevcSendWindow({
+  required Future<int> Function() bufferedAmount,
+  required bool Function() isOpen,
+  required Duration budget,
+}) async {
+  if (!isOpen()) return false;
+  final buffered = await bufferedAmount();
+  if (buffered <= _sctpBufferLimit) return isOpen();
+
+  final clock = Stopwatch()..start();
+  while (isOpen()) {
+    final remaining = budget - clock.elapsed;
+    if (remaining <= Duration.zero) return false;
+    await Future<void>.delayed(
+      remaining < _sctpPollInterval ? remaining : _sctpPollInterval,
+    );
+    if (!isOpen()) return false;
+    if (await bufferedAmount() <= _sctpBufferLimit) return isOpen();
+  }
+  return false;
 }
 
 Iterable<Uint8List> nativeHevcPackets(NativeHevcFrame frame) sync* {

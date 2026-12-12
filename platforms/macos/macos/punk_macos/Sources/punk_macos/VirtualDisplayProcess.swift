@@ -3,6 +3,22 @@ import Darwin
 import Foundation
 import PunkVirtualDisplay
 
+enum VirtualDisplayLayout: String {
+  case extended
+  case mirrored = "primary"
+  case unmirrored = "virtual-primary"
+
+  func matches(_ display: CGDirectDisplayID) -> Bool {
+    if self == .extended { return true }
+    guard CGMainDisplayID() == display else { return false }
+    return onlineDisplayIDs()?.allSatisfy {
+      if $0 == display { return true }
+      let mirrorsVirtualDisplay = CGDisplayMirrorsDisplay($0) == display
+      return self == .mirrored ? mirrorsVirtualDisplay : !mirrorsVirtualDisplay
+    } == true
+  }
+}
+
 /// Creates the virtual display before AppKit initializes its display state.
 public enum PunkVirtualDisplayHelper {
   fileprivate static let argument = "--punk-virtual-display"
@@ -14,8 +30,8 @@ public enum PunkVirtualDisplayHelper {
       let height = UInt32(arguments[3])
     else { return true }
     var options = arguments.dropFirst(4)
-    let primary = options.first == "primary"
-    if primary { options = options.dropFirst() }
+    let layout = options.first.flatMap(VirtualDisplayLayout.init(rawValue:))
+    if layout != nil { options = options.dropFirst() }
     let refreshRate = options.first.map { UInt32($0) ?? 0 } ?? 60
     guard options.count <= 1, [60, 90, 120].contains(refreshRate) else { return true }
 
@@ -23,7 +39,7 @@ public enum PunkVirtualDisplayHelper {
       do {
         let display = try PunkVirtualDisplay(
           pixelWidth: width, pixelHeight: height, refreshRate: refreshRate)
-        if primary, !useAsPrimary(display.displayID) {
+        if let layout, layout != .extended, !useAsPrimary(display.displayID, layout: layout) {
           NSLog("Punk virtual display: WindowServer rejected the primary display layout")
           return
         }
@@ -39,7 +55,7 @@ public enum PunkVirtualDisplayHelper {
     return true
   }
 
-  private static func useAsPrimary(_ display: CGDirectDisplayID) -> Bool {
+  private static func useAsPrimary(_ display: CGDirectDisplayID, layout: VirtualDisplayLayout) -> Bool {
     guard let online = onlineDisplayIDs(), online.contains(display) else { return false }
     let physical = online.filter { $0 != display }
     if physical.isEmpty { return CGMainDisplayID() == display }
@@ -47,16 +63,30 @@ public enum PunkVirtualDisplayHelper {
     var configuration: CGDisplayConfigRef?
     guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration
     else { return false }
-    for follower in physical {
-      if CGConfigureDisplayMirrorOfDisplay(configuration, follower, display) != .success {
-        CGCancelDisplayConfiguration(configuration)
-        return false
+    var committed = false
+    defer { if !committed { CGCancelDisplayConfiguration(configuration) } }
+    if layout == .mirrored {
+      for follower in physical {
+        guard CGConfigureDisplayMirrorOfDisplay(configuration, follower, display) == .success
+        else { return false }
       }
+    } else {
+      var right = Int(CGDisplayBounds(display).width)
+      for other in physical where CGDisplayIsActive(other) != 0
+        && CGDisplayMirrorsDisplay(other) == kCGNullDirectDisplay
+      {
+        guard CGConfigureDisplayOrigin(configuration, other, Int32(right), 0) == .success
+        else { return false }
+        right += Int(CGDisplayBounds(other).width)
+      }
+      guard CGConfigureDisplayOrigin(configuration, display, 0, 0) == .success
+      else { return false }
     }
     // The configuration belongs to this helper. WindowServer restores the login layout
     // when it exits, including when the app crashes and closes the lifetime pipe.
+    committed = true
     return CGCompleteDisplayConfiguration(configuration, .forAppOnly) == .success
-      && isPrimaryWorkspace(display)
+      && layout.matches(display)
   }
 }
 
@@ -68,22 +98,16 @@ private func onlineDisplayIDs() -> [CGDirectDisplayID]? {
   return Array(displays.prefix(Int(count)))
 }
 
-func isPrimaryWorkspace(_ display: CGDirectDisplayID) -> Bool {
-  CGMainDisplayID() == display && onlineDisplayIDs()?.allSatisfy {
-    $0 == display || CGDisplayMirrorsDisplay($0) == display
-  } == true
-}
-
 final class VirtualDisplayProcess {
   private let process = Process()
   private let output = Pipe()
   private var lifetime: FileHandle?
 
-  init(width: Int, height: Int, primary: Bool, refreshRate: Int) throws {
+  init(width: Int, height: Int, layout: VirtualDisplayLayout, refreshRate: Int) throws {
     let input = Pipe()
     process.executableURL = Bundle.main.executableURL
     var arguments = [PunkVirtualDisplayHelper.argument, String(width), String(height)]
-    if primary { arguments.append("primary") }
+    if layout != .extended { arguments.append(layout.rawValue) }
     if refreshRate != 60 { arguments.append(String(refreshRate)) }
     process.arguments = arguments
     process.standardInput = input

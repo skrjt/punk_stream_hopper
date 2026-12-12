@@ -84,6 +84,7 @@ class MacOsDesktopControls {
     required int width,
     required int height,
     required bool primary,
+    bool mirror = true,
     bool existing = false,
     int refreshRate = 60,
   }) async {
@@ -93,6 +94,7 @@ class MacOsDesktopControls {
         'width': width,
         'height': height,
         'primary': primary,
+        if (!mirror) 'mirror': false,
         if (existing) 'existing': true,
         if (refreshRate != 60) 'refreshRate': refreshRate,
       },

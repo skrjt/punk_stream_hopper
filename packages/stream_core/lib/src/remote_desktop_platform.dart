@@ -9,7 +9,7 @@ typedef StreamProfile = ({int width, int height, int fps});
 typedef StreamDesktopSize = ({int width, int height});
 
 /// Какой рабочий стол запрашивает зритель
-enum StreamDisplayMode { primary, extended, existing }
+enum StreamDisplayMode { primary, extended, existing, virtualPrimary }
 
 const StreamProfile automaticStreamProfile = (
   width: 3840,

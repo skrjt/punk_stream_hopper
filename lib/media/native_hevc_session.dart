@@ -217,8 +217,14 @@ final class _NativeHevcSender {
   }
 
   Future<void> _sendPackets(RTCDataChannel wire, NativeHevcFrame frame) async {
-    final buffered = await wire.getBufferedAmount();
-    if (buffered > 128 * 1024) {
+    bool isOpen() => !_closed && wire.state == _nativeHevcOpen;
+    final ready = await waitForNativeHevcSendWindow(
+      bufferedAmount: wire.getBufferedAmount,
+      isOpen: isOpen,
+      budget: Duration(microseconds: math.min(32000, 2000000 ~/ profile.fps)),
+    );
+    if (!ready) {
+      if (!isOpen()) return;
       _pending.waitForKeyFrame();
       requestKeyFrame();
       return;
