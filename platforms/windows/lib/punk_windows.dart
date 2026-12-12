@@ -6,6 +6,38 @@ class WindowsDesktopControls {
 
   static const _channel = MethodChannel('punk_stream_hopper/windows');
 
+  Future<int> createNativeHevcDecoder({
+    required int width,
+    required int height,
+    required int fps,
+  }) async {
+    final textureId = await _channel.invokeMethod<int>(
+      'createNativeHevcDecoder',
+      {'width': width, 'height': height, 'fps': fps},
+    );
+    if (textureId == null || textureId < 0) {
+      throw StateError('Windows не создала текстуру декодера HEVC');
+    }
+    return textureId;
+  }
+
+  Future<bool> pushNativeHevcFrame({
+    required int textureId,
+    required Uint8List data,
+    required int timestampUs,
+    required bool keyFrame,
+  }) async =>
+      await _channel.invokeMethod<bool>('pushNativeHevcFrame', {
+        'textureId': textureId,
+        'data': data,
+        'timestampUs': timestampUs,
+        'keyFrame': keyFrame,
+      }) ??
+      false;
+
+  Future<void> closeNativeHevcDecoder(int textureId) => _channel
+      .invokeMethod<void>('closeNativeHevcDecoder', {'textureId': textureId});
+
   /// Перемещение указателя в координаты от 0 до 1.
   Future<void> move(double x, double y) =>
       _channel.invokeMethod<void>('move', {'x': x, 'y': y});

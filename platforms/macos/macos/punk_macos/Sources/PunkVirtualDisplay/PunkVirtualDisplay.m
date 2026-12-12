@@ -52,15 +52,23 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
   return nil;
 }
 
+BOOL PunkVirtualDisplaySupportsGeometry(uint32_t pixelWidth, uint32_t pixelHeight) {
+  return pixelWidth >= 320 && pixelWidth <= 7680 &&
+         pixelHeight >= 240 && pixelHeight <= 7680 &&
+         pixelWidth % 2 == 0 && pixelHeight % 2 == 0 &&
+         pixelWidth * pixelHeight <= 3840 * 2160;
+}
+
 @implementation PunkVirtualDisplay {
   CGVirtualDisplay *_display;
 }
 
 - (nullable instancetype)initWithPixelWidth:(uint32_t)pixelWidth
                                 pixelHeight:(uint32_t)pixelHeight
+                                refreshRate:(uint32_t)refreshRate
                                       error:(NSError **)error {
-  if (pixelWidth < 320 || pixelWidth > 3840 || pixelHeight < 240 ||
-      pixelHeight > 2160 || pixelWidth % 2 != 0 || pixelHeight % 2 != 0) {
+  if (!PunkVirtualDisplaySupportsGeometry(pixelWidth, pixelHeight) ||
+      (refreshRate != 60 && refreshRate != 90 && refreshRate != 120)) {
     return fail(error, 1, @"Неподдерживаемое разрешение виртуального дисплея.");
   }
 
@@ -107,16 +115,23 @@ static id fail(NSError **error, NSInteger code, NSString *message) {
   descriptor.whitePoint = CGPointMake(0.3127, 0.3290);
 
   CGVirtualDisplayMode *mode = [[modeType alloc]
-      initWithWidth:pixelWidth height:pixelHeight refreshRate:60.0];
+      initWithWidth:pixelWidth height:pixelHeight refreshRate:refreshRate];
   CGVirtualDisplaySettings *settings = [[settingsType alloc] init];
   if (!mode || !settings) {
     return fail(error, 3, @"macOS не создала настройки виртуального дисплея.");
   }
   NSMutableArray<CGVirtualDisplayMode *> *modes = [NSMutableArray arrayWithObject:mode];
+  if (refreshRate > 60) {
+    CGVirtualDisplayMode *fallback = [[modeType alloc]
+        initWithWidth:pixelWidth height:pixelHeight refreshRate:60.0];
+    if (fallback) [modes insertObject:fallback atIndex:0];
+  }
   for (uint32_t scale = 3; scale > 1; --scale) {
-    const uint32_t width = (pixelWidth * scale / 4) & ~1u;
+    uint32_t width = (pixelWidth * scale / 4) & ~1u;
     const uint32_t height = (pixelHeight * scale / 4) & ~1u;
-    if (width < 320 || height < 240) continue;
+    // Keep an optional mode from causing WindowServer to reject the display.
+    if (width == 3840) width = 3838;
+    if (!PunkVirtualDisplaySupportsGeometry(width, height)) continue;
     CGVirtualDisplayMode *lowerMode = [[modeType alloc]
         initWithWidth:width height:height refreshRate:60.0];
     if (lowerMode) [modes addObject:lowerMode];

@@ -8,6 +8,37 @@ import 'package:test/test.dart';
 
 void main() {
   test(
+    'Проверка возможностей хоста сохраняет приглашение для сеанса',
+    () async {
+      final host = await SignalHost.open(
+        bindAddress: InternetAddress.loopbackIPv4,
+        advertisedAddress: '127.0.0.1',
+        nativeHevc: true,
+        onOffer: (offer, _) async => 'answer $offer',
+      );
+      addTearDown(host.close);
+      final invitation = host.invitation;
+      final otherInvitation = PairingInvitation.create(
+        address: invitation.endpoint.host,
+        port: invitation.endpoint.port,
+      );
+      expect(await supportsNativeHevc(otherInvitation), isFalse);
+      expect(await supportsNativeHevc(invitation), isTrue);
+      expect(await signalOffer(invitation, 'offer'), 'answer offer');
+    },
+  );
+
+  test('Хост без нативного HEVC оставляет штатный видеопоток', () async {
+    final host = await SignalHost.open(
+      bindAddress: InternetAddress.loopbackIPv4,
+      advertisedAddress: '127.0.0.1',
+      onOffer: (offer, _) async => 'answer $offer',
+    );
+    addTearDown(host.close);
+    expect(await supportsNativeHevc(host.invitation), isFalse);
+  });
+
+  test(
     'Доверенный зритель получает новое приглашение без повторного запроса',
     () async {
       final hostId = base64UrlEncode(List.filled(16, 1)).substring(0, 22);
@@ -249,9 +280,13 @@ void main() {
       );
     }
 
-    for (final size in [(width: 1920, height: 1080), null]) {
+    for (final size in [
+      (width: 1920, height: 1080),
+      (width: 5120, height: 1440),
+      null,
+    ]) {
       test('Передаёт независимый размер рабочего стола $size', () async {
-        const expected = (width: 2560, height: 1440, fps: 60);
+        const expected = (width: 5120, height: 1440, fps: 60);
         final host = await _open(
           (_, _) async => fail('Вызван обработчик без режима дисплея'),
           onDisplayOffer: (_, _, _) async =>
@@ -277,6 +312,31 @@ void main() {
         );
       });
     }
+
+    test('Передаёт хосту профиль 5120 × 1440 при 120 FPS', () async {
+      const profile = (width: 5120, height: 1440, fps: 120);
+      const desktop = (width: 5120, height: 1440);
+      final host = await _open(
+        (_, _) async => fail('Вызван обработчик без размера рабочего стола'),
+        onDesktopOffer: (_, receivedProfile, mode, size) async {
+          expect(receivedProfile, profile);
+          expect(mode, StreamDisplayMode.extended);
+          expect(size, desktop);
+          return 'answer';
+        },
+      );
+
+      expect(
+        await signalOffer(
+          host.invitation,
+          'offer',
+          profile: profile,
+          displayMode: StreamDisplayMode.extended,
+          desktopSize: desktop,
+        ),
+        'answer',
+      );
+    });
 
     test('Выбор размера сохраняет режим для прежнего обработчика', () async {
       final host = await _open(
@@ -547,10 +607,10 @@ void main() {
       final invitation = host.invitation;
       const invalidSizes = [
         (width: 318, height: 1080),
-        (width: 3842, height: 1080),
+        (width: 7682, height: 1080),
         (width: 1921, height: 1080),
         (width: 1920, height: 238),
-        (width: 1920, height: 2162),
+        (width: 5120, height: 1622),
         (width: 1920, height: 1081),
       ];
       for (final invalid in invalidSizes) {

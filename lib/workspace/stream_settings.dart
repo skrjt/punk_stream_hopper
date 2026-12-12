@@ -27,11 +27,16 @@ class _StreamSettingsDialog extends StatefulWidget {
 
 class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
   late StreamProfile? _profile = widget.controller.requestedStreamProfile;
+  bool _profileIsValid = true;
   late bool _showDiagnostics = widget.controller.showStreamDiagnostics;
   late bool _reduceQualityWhenUnfocused =
       widget.controller.reduceQualityWhenUnfocused;
   bool _isApplying = false;
   String? _error;
+
+  StreamDesktopSize? get _desktopSize =>
+      widget.controller.actualDesktopSize ??
+      widget.controller.requestedDesktopSize;
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -47,8 +52,12 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
           children: [
             StreamProfileFields(
               initialProfile: _profile,
+              desktopSize: _desktopSize,
               enabled: !_isApplying,
-              onChanged: (profile) => setState(() => _profile = profile),
+              onChanged: (video) => setState(() {
+                _profileIsValid = video.isValid;
+                _profile = video.resolve(_desktopSize);
+              }),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -77,7 +86,9 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
           child: const Text('Отмена'),
         ),
         FilledButton(
-          onPressed: _isApplying ? null : () => unawaited(_apply()),
+          onPressed: _isApplying || !_profileIsValid
+              ? null
+              : () => unawaited(_apply()),
           child: Text(_isApplying ? 'Применение…' : 'Применить'),
         ),
       ],
@@ -85,6 +96,7 @@ class _StreamSettingsDialogState extends State<_StreamSettingsDialog> {
   );
 
   Future<void> _apply() async {
+    if (_isApplying || !_profileIsValid) return;
     final controller = widget.controller;
     setState(() {
       _isApplying = true;

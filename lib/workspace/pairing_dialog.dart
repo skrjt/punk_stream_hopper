@@ -43,9 +43,12 @@ class _PairingDialogState extends State<PairingDialog> {
   Completer<bool>? _confirmation;
   String? _errorMessage;
   _DisplayChoice _display = _DisplayChoice.automatic;
-  bool _tcpOnly = false;
   bool _lanOnly = false;
-  StreamProfile? _profile;
+  StreamDesktopSize? _desktopSize;
+  bool _desktopSizeIsValid = true;
+  StreamProfileSelection _video = const StreamProfileSelection();
+
+  bool get _hasValidSizes => _desktopSizeIsValid && _video.isValid;
 
   bool get _trusted {
     final address = widget.device?.address;
@@ -86,7 +89,9 @@ class _PairingDialogState extends State<PairingDialog> {
             valueListenable: _invitation,
             builder: (context, value, _) => FilledButton.icon(
               onPressed:
-                  _isConnecting || (_useInvitation && value.text.trim().isEmpty)
+                  _isConnecting ||
+                      !_hasValidSizes ||
+                      (_useInvitation && value.text.trim().isEmpty)
                   ? null
                   : () => unawaited(_connect()),
               icon: _isConnecting
@@ -199,27 +204,23 @@ class _PairingDialogState extends State<PairingDialog> {
                 },
         ),
         const SizedBox(height: 14),
-        StreamProfileFields(
-          key: const ValueKey('connectionStreamProfile'),
-          initialProfile: _profile,
+        StreamDesktopSizeFields(
+          key: const ValueKey('connectionDesktopSizeFields'),
+          viewerSize: _viewerDesktopSize(),
           enabled: !_isConnecting,
-          onChanged: (profile) => _profile = profile,
+          onChanged: (size, isValid) => setState(() {
+            _desktopSize = size;
+            _desktopSizeIsValid = isValid;
+          }),
         ),
         const SizedBox(height: 14),
-        DropdownButtonFormField<bool>(
-          initialValue: _tcpOnly,
-          decoration: const InputDecoration(labelText: 'Транспорт'),
-          isExpanded: true,
-          items: const [
-            DropdownMenuItem(value: false, child: Text('Авто')),
-            DropdownMenuItem(value: true, child: Text('TCP (эксперимент)')),
-          ],
-          onChanged: _isConnecting
-              ? null
-              : (tcpOnly) {
-                  if (tcpOnly != null) setState(() => _tcpOnly = tcpOnly);
-                },
+        StreamProfileFields(
+          key: const ValueKey('connectionStreamProfile'),
+          desktopSize: _desktopSizeIsValid ? _desktopSize : null,
+          enabled: !_isConnecting,
+          onChanged: (video) => setState(() => _video = video),
         ),
+        const SizedBox(height: 14),
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Только локальный маршрут'),
@@ -258,7 +259,13 @@ class _PairingDialogState extends State<PairingDialog> {
 
   Future<void> _connect() async {
     final invitation = _invitation.text.trim();
-    if (_isConnecting || (_useInvitation && invitation.isEmpty)) return;
+    if (_isConnecting ||
+        !_hasValidSizes ||
+        (_useInvitation && invitation.isEmpty)) {
+      return;
+    }
+    final desktopSize = _desktopSize ?? _viewerDesktopSize();
+    final profile = _video.resolve(desktopSize);
     setState(() {
       _isConnecting = true;
       _errorMessage = null;
@@ -267,18 +274,18 @@ class _PairingDialogState extends State<PairingDialog> {
       if (_useInvitation) {
         await widget.controller.connect(
           _applyAddress(invitation),
-          profile: _profile,
+          profile: profile,
+          desktopSize: desktopSize,
           displayMode: _display.mode,
-          tcpOnly: _tcpOnly,
           lanOnly: _lanOnly,
           confirm: _confirmPairing,
         );
       } else {
         await widget.controller.connectDiscovered(
           widget.device!.address,
-          profile: _profile,
+          profile: profile,
+          desktopSize: desktopSize,
           displayMode: _display.mode,
-          tcpOnly: _tcpOnly,
           lanOnly: _lanOnly,
           confirm: _confirmPairing,
         );
@@ -294,6 +301,15 @@ class _PairingDialogState extends State<PairingDialog> {
     } on Exception catch (error) {
       if (mounted) _showError(error.toString());
     }
+  }
+
+  StreamDesktopSize _viewerDesktopSize() {
+    final pixels = View.of(context).display.size;
+    final profile = viewerStreamProfile(
+      width: pixels.width,
+      height: pixels.height,
+    );
+    return (width: profile.width, height: profile.height);
   }
 
   Future<bool> _confirmPairing(String code) async {

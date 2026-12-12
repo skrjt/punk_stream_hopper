@@ -10,15 +10,20 @@ public enum PunkVirtualDisplayHelper {
   public static func runIfRequested() -> Bool {
     let arguments = CommandLine.arguments
     guard arguments.count > 1, arguments[1] == argument else { return false }
-    guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "primary"),
-      let width = UInt32(arguments[2]), let height = UInt32(arguments[3])
+    guard arguments.count >= 4, let width = UInt32(arguments[2]),
+      let height = UInt32(arguments[3])
     else { return true }
+    var options = arguments.dropFirst(4)
+    let primary = options.first == "primary"
+    if primary { options = options.dropFirst() }
+    let refreshRate = options.first.map { UInt32($0) ?? 0 } ?? 60
+    guard options.count <= 1, [60, 90, 120].contains(refreshRate) else { return true }
 
     autoreleasepool {
       do {
         let display = try PunkVirtualDisplay(
-          pixelWidth: width, pixelHeight: height)
-        if arguments.count == 5, !useAsPrimary(display.displayID) {
+          pixelWidth: width, pixelHeight: height, refreshRate: refreshRate)
+        if primary, !useAsPrimary(display.displayID) {
           NSLog("Punk virtual display: WindowServer rejected the primary display layout")
           return
         }
@@ -74,11 +79,12 @@ final class VirtualDisplayProcess {
   private let output = Pipe()
   private var lifetime: FileHandle?
 
-  init(width: Int, height: Int, primary: Bool) throws {
+  init(width: Int, height: Int, primary: Bool, refreshRate: Int) throws {
     let input = Pipe()
     process.executableURL = Bundle.main.executableURL
     var arguments = [PunkVirtualDisplayHelper.argument, String(width), String(height)]
     if primary { arguments.append("primary") }
+    if refreshRate != 60 { arguments.append(String(refreshRate)) }
     process.arguments = arguments
     process.standardInput = input
     process.standardOutput = output

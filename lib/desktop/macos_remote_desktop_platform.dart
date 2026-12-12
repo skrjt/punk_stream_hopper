@@ -46,11 +46,13 @@ final class MacOsRemoteDesktopPlatform
   @override
   Future<ScreenCaptureSource> pinInputTarget(
     StreamDesktopSize size,
-    StreamDisplayMode displayMode,
-  ) => _controls.pinInputTarget(
+    StreamDisplayMode displayMode, {
+    required int refreshRate,
+  }) => _controls.pinInputTarget(
     width: size.width,
     height: size.height,
     primary: displayMode == StreamDisplayMode.primary,
+    refreshRate: refreshRate,
   );
 
   @override

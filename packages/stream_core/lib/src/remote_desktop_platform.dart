@@ -23,7 +23,29 @@ const StreamProfile automaticStreamQuality = (
   fps: 60,
 );
 
-/// Подбирает размер рабочего стола под экран зрителя в пределах 4K.
+const maxStreamDimension = 7680;
+const maxStreamPixels = 3840 * 2160;
+
+bool isValidStreamDesktopSize(StreamDesktopSize size) =>
+    size.width >= 320 &&
+    size.height >= 240 &&
+    _isValidStreamFrameSize(size.width, size.height);
+
+bool isValidStreamProfile(StreamProfile profile) =>
+    profile.fps >= 1 &&
+    (profile.fps <= 60 || profile.fps == 90 || profile.fps == 120) &&
+    _isValidStreamFrameSize(profile.width, profile.height);
+
+bool _isValidStreamFrameSize(int width, int height) =>
+    width >= 2 &&
+    width <= maxStreamDimension &&
+    width.isEven &&
+    height >= 2 &&
+    height <= maxStreamDimension &&
+    height.isEven &&
+    width * height <= maxStreamPixels;
+
+/// Подбирает размер рабочего стола в пределах бюджета пикселей 4K.
 StreamProfile viewerStreamProfile({
   required double width,
   required double height,
@@ -33,8 +55,8 @@ StreamProfile viewerStreamProfile({
     final scale = math.min(
       1.0,
       math.min(
-        automaticStreamProfile.width / width,
-        automaticStreamProfile.height / height,
+        math.sqrt(maxStreamPixels / width / height),
+        math.min(maxStreamDimension / width, maxStreamDimension / height),
       ),
     );
     final pixelsWide = (width * scale).floor() & ~1;
@@ -50,17 +72,22 @@ StreamProfile viewerStreamProfile({
   );
 }
 
-/// Сохраняет пропорции рабочего стола, ограничивая число пикселей в кадре.
+/// Вписывает видео в заданные размеры, сохраняя пропорции рабочего стола.
 StreamProfile encodingProfileForDesktop(
   StreamProfile quality,
   StreamDesktopSize desktop,
 ) {
-  final framePixels = quality.width * quality.height;
-  final desktopPixels = desktop.width * desktop.height;
-  final scale = math.min(1.0, math.sqrt(framePixels / desktopPixels));
+  final width = math.min(quality.width, desktop.width);
+  final height = math.min(quality.height, desktop.height);
   return (
-    width: math.max(2, (desktop.width * scale).floor() & ~1),
-    height: math.max(2, (desktop.height * scale).floor() & ~1),
+    width: math.max(
+      2,
+      math.min(width, height * desktop.width ~/ desktop.height) & ~1,
+    ),
+    height: math.max(
+      2,
+      math.min(height, width * desktop.height ~/ desktop.width) & ~1,
+    ),
     fps: quality.fps,
   );
 }

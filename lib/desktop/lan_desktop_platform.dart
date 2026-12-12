@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:punk_windows/punk_windows.dart';
 import 'package:stream_core/stream_core.dart';
 import 'package:stream_lan/stream_lan.dart';
 import 'package:synchronized/synchronized.dart';
@@ -38,8 +40,9 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
   /// Выбирает источник захвата и привязывает ввод к той же геометрии.
   Future<ScreenCaptureSource> pinInputTarget(
     StreamDesktopSize size,
-    StreamDisplayMode displayMode,
-  );
+    StreamDisplayMode displayMode, {
+    required int refreshRate,
+  });
 
   Future<void> applyInput(RemoteInput input);
 
@@ -96,6 +99,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       host.signaling = await SignalHost.open(
         bindAddress: InternetAddress.anyIPv4,
         advertisedAddress: address,
+        nativeHevc: Platform.isMacOS,
         pairing: trust == null || approve == null
             ? null
             : (
@@ -123,40 +127,83 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     PairingInvitation invitation, {
     required void Function() onClosed,
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
   }) async {
+    final desktop = desktopSize ?? _viewerDesktopSize();
     final lanSource = lanOnly
         ? await _localRouteAddress(invitation.endpoint)
         : null;
-    final desktopSize = _viewerDesktopSize();
-    final encoding = desktopSize == null
-        ? profile
-        : encodingProfileForDesktop(
-            profile ?? automaticStreamQuality,
-            desktopSize,
-          );
-    final session = await const DesktopMedia().openClient(
-      onClosed: onClosed,
-      tcpOnly: tcpOnly,
-      localLanAddress: lanSource,
-      remoteLanAddress: lanOnly ? invitation.endpoint.host : null,
-    );
+    final encoding = _viewerEncoding(profile, desktop);
+    final nativeHevc =
+        Platform.isWindows &&
+        await supportsNativeHevc(invitation) &&
+        await _canDecodeNativeHevc(encoding ?? automaticStreamQuality);
+    final directTcp =
+        nativeHevc && await _canUseDirectTcp(invitation.endpoint, lanSource);
+    final session =
+        await DesktopMedia(
+          preferHevc: Platform.environment['PUNK_PREFER_HEVC'] == '1',
+          preferredVideoCodec: Platform.environment['PUNK_VIDEO_CODEC'],
+        ).openClient(
+          onClosed: onClosed,
+          nativeHevc: nativeHevc,
+          directTcpAddress: directTcp
+              ? InternetAddress(invitation.endpoint.host)
+              : null,
+          tcpOnly: tcpOnly,
+          localLanAddress: lanSource,
+          remoteLanAddress: lanOnly ? invitation.endpoint.host : null,
+        );
     try {
       final answer = await signalOffer(
         invitation,
         session.offer,
         profile: encoding,
         displayMode: displayMode,
-        desktopSize: desktopSize,
+        desktopSize: desktop,
       );
       await session.complete(answer);
       await session.waitUntilReady();
-      return createClient(session, desktopSize);
+      return createClient(session, desktop);
     } catch (_) {
       await session.close();
       rethrow;
+    }
+  }
+
+  Future<bool> _canDecodeNativeHevc(StreamProfile encoding) async {
+    const windows = WindowsDesktopControls();
+    try {
+      final texture = await windows.createNativeHevcDecoder(
+        width: encoding.width,
+        height: encoding.height,
+        fps: encoding.fps,
+      );
+      await windows.closeNativeHevcDecoder(texture);
+      return true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<bool> _canUseDirectTcp(Uri endpoint, String? lanSource) async {
+    try {
+      final source = InternetAddress(
+        lanSource ?? await _localRouteAddress(endpoint),
+      ).rawAddress;
+      final target = InternetAddress(endpoint.host).rawAddress;
+      return source[0] == target[0] &&
+          source[1] == target[1] &&
+          source[2] == target[2];
+    } on SocketException {
+      return false;
+    } on FormatException {
+      return false;
     }
   }
 
@@ -191,6 +238,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
   Future<T> connectDiscovered(
     String endpoint, {
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -213,6 +261,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       trustedPeer: _trustedPeerAt(endpoint),
       onClosed: onClosed,
       profile: profile,
+      desktopSize: desktopSize ?? _viewerDesktopSize(),
       displayMode: displayMode,
       tcpOnly: tcpOnly,
       lanOnly: lanOnly,
@@ -224,6 +273,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     required Future<bool> Function(String code) confirm,
     required VoidCallback onClosed,
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -235,6 +285,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     manualInvitation: invitation,
     onClosed: onClosed,
     profile: profile,
+    desktopSize: desktopSize ?? _viewerDesktopSize(),
     displayMode: displayMode,
     tcpOnly: tcpOnly,
     lanOnly: lanOnly,
@@ -248,6 +299,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
     PairingInvitation? manualInvitation,
     required VoidCallback onClosed,
     StreamProfile? profile,
+    required StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     required bool tcpOnly,
     required bool lanOnly,
@@ -268,6 +320,7 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
       ticket,
       onClosed: onClosed,
       profile: profile,
+      desktopSize: desktopSize,
       displayMode: displayMode,
       tcpOnly: tcpOnly,
       lanOnly: lanOnly,
@@ -289,12 +342,24 @@ abstract class LanDesktopPlatform<T extends MediaDesktopClientSession>
   Future<void> close() async => _discovery?.close();
 }
 
+StreamProfile? _viewerEncoding(
+  StreamProfile? quality,
+  StreamDesktopSize? desktop,
+) {
+  if (desktop == null) return quality;
+  if (quality == null) {
+    return (width: desktop.width, height: desktop.height, fps: 60);
+  }
+  return encodingProfileForDesktop(quality, desktop);
+}
+
 /// Просмотр рабочего стола и доступ к нативной поверхности видеодорожки.
 class MediaDesktopClientSession implements DesktopClientSession {
-  MediaDesktopClientSession(this.media, [this._desktopSize]);
+  MediaDesktopClientSession(this.media, [this.requestedDesktopSize]);
 
   final MediaClientSession media;
-  final StreamDesktopSize? _desktopSize;
+  final StreamDesktopSize? requestedDesktopSize;
+  StreamDesktopSize? get actualDesktopSize => media.actualDesktopSize;
 
   @override
   ValueListenable<double?> get aspectRatioChanges => media.aspectRatioChanges;
@@ -305,13 +370,8 @@ class MediaDesktopClientSession implements DesktopClientSession {
   Future<StreamProfile> updateStreamProfile(StreamProfile profile) =>
       media.updateStreamProfile(profile);
 
-  StreamProfile encodingProfile(StreamProfile? quality) {
-    final target = quality ?? automaticStreamQuality;
-    final desktopSize = _desktopSize;
-    return desktopSize == null
-        ? target
-        : encodingProfileForDesktop(target, desktopSize);
-  }
+  StreamProfile encodingProfile(StreamProfile? quality) =>
+      _viewerEncoding(quality, requestedDesktopSize) ?? automaticStreamQuality;
 
   @override
   Widget buildSurface() => media.buildSurface();
@@ -390,12 +450,16 @@ final class _LanHostSession implements HostSession {
       final display = await _platform.pinInputTarget(
         desktopSize ?? (width: profile.width, height: profile.height),
         displayMode,
+        refreshRate: profile.fps > 60 ? profile.fps : 60,
       );
       final session = await DesktopMedia(screen: display).accept(
         offer,
         width: profile.width,
         height: profile.height,
         fps: profile.fps,
+        directTcpAddress: Platform.isMacOS
+            ? InternetAddress(invitation.endpoint.host)
+            : null,
         onInput: _onInput,
         onClosed: _connectionLost,
       );

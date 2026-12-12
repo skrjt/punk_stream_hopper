@@ -7,6 +7,7 @@ add_library(${PLUGIN_NAME} SHARED
   "desktop_input.cpp"
   "fullscreen_window.cpp"
   "input_mapping.cpp"
+  "native_hevc_decoder.cpp"
   "punk_windows_plugin.cpp"
 )
 
@@ -18,6 +19,7 @@ if(MSVC)
 endif()
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin user32 Crypt32)
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin user32
+  Crypt32 d3d11 dxgi dxguid mfplat mfuuid ole32)
 
 set(punk_windows_bundled_libraries "" PARENT_SCOPE)

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:stream_core/stream_core.dart';
 
 import 'desktop_controller.dart';
 import 'desktop_workspace.dart';
@@ -99,10 +100,13 @@ class _DesktopPageState extends State<DesktopPage> {
       return;
     }
 
+    final size = View.of(context).display.size;
+    final desktop = viewerStreamProfile(width: size.width, height: size.height);
     await _run(() async {
       var needsConfirmation = false;
       await _controller.connectDiscovered(
         device.address,
+        desktopSize: (width: desktop.width, height: desktop.height),
         confirm: (_) async {
           needsConfirmation = true;
           return false;

@@ -17,9 +17,10 @@ typedef LanPairingConfiguration = ({
 
 /// Локальный обмен параметрами сеанса с подтверждённым участником
 final class SignalHost {
-  SignalHost._(this._server, this._invitation, this._onOffer);
+  SignalHost._(this._server, this._invitation, this._onOffer, this._nativeHevc);
 
   final HttpServer _server;
+  final bool _nativeHevc;
   final Future<String> Function(
     String offer,
     StreamProfile? profile,
@@ -58,6 +59,7 @@ final class SignalHost {
     )?
     onDesktopOffer,
     LanPairingConfiguration? pairing,
+    bool nativeHevc = false,
   }) async {
     final server = await HttpServer.bind(bindAddress, 0);
     try {
@@ -78,6 +80,7 @@ final class SignalHost {
               }
               return onOffer(offer, profile);
             },
+        nativeHevc,
       );
       if (pairing != null) {
         host._manualInvitation = host._newInvitation();
@@ -163,6 +166,25 @@ final class SignalHost {
   }
 
   Future<void> _acceptOffer(HttpRequest request) async {
+    if (request.method == 'GET' && request.uri.path == _capabilitiesPath) {
+      final nonce = request.uri.queryParameters['nonce'];
+      if (nonce == null || !_noncePattern.hasMatch(nonce)) {
+        throw const SignalException(HttpStatus.badRequest);
+      }
+      final description = _nativeHevc ? 'hevc-native' : 'webrtc';
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'description': description,
+          'proof': _invitation.sign(
+            role: 'capabilities',
+            nonce: nonce,
+            description: description,
+          ),
+        }),
+      );
+      return;
+    }
     if (request.method != 'POST' ||
         request.uri.path != _invitation.endpoint.path ||
         request.uri.hasQuery) {
@@ -339,20 +361,58 @@ final class SignalException implements Exception {
 }
 
 const _maxPayload = 256 * 1024;
+const _capabilitiesPath = '/capabilities';
 const _maxPendingRequests = 4;
 const _receiveTimeout = Duration(seconds: 5);
 final _noncePattern = RegExp(r'^[A-Za-z0-9_-]{22}$');
 
+/// Старые хосты и неподписанные ответы оставляют штатный WebRTC.
+Future<bool> supportsNativeHevc(PairingInvitation invitation) async {
+  final random = Random.secure();
+  final nonce = base64Url
+      .encode(List.generate(16, (_) => random.nextInt(256)))
+      .substring(0, 22);
+  final client = HttpClient()..findProxy = (_) => 'DIRECT';
+  try {
+    return await (() async {
+      final request = await client.getUrl(
+        invitation.endpoint.replace(
+          path: _capabilitiesPath,
+          queryParameters: {'nonce': nonce},
+        ),
+      );
+      request.followRedirects = false;
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.ok) return false;
+      final body = await _readObject(response);
+      if (body case {
+        'description': 'hevc-native',
+        'proof': final String proof,
+      }) {
+        return invitation.verifies(
+          signature: proof,
+          role: 'capabilities',
+          nonce: nonce,
+          description: 'hevc-native',
+        );
+      }
+      return false;
+    })().timeout(const Duration(seconds: 2));
+  } on TimeoutException {
+    return false;
+  } on IOException {
+    return false;
+  } on FormatException {
+    return false;
+  } on SignalException {
+    return false;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 void _validateProfile(StreamProfile profile) {
-  final (:width, :height, :fps) = profile;
-  if (width < 2 ||
-      width > 3840 ||
-      width.isOdd ||
-      height < 2 ||
-      height > 2160 ||
-      height.isOdd ||
-      fps < 1 ||
-      fps > 60) {
+  if (!isValidStreamProfile(profile)) {
     throw const FormatException('Некорректные параметры потока');
   }
 }
@@ -361,13 +421,7 @@ List<int>? _profileDimensions(StreamProfile? profile) =>
     profile == null ? null : [profile.width, profile.height, profile.fps];
 
 void _validateDesktopSize(StreamDesktopSize size) {
-  final (:width, :height) = size;
-  if (width < 320 ||
-      width > 3840 ||
-      width.isOdd ||
-      height < 240 ||
-      height > 2160 ||
-      height.isOdd) {
+  if (!isValidStreamDesktopSize(size)) {
     throw const FormatException('Некорректный размер рабочего стола');
   }
 }

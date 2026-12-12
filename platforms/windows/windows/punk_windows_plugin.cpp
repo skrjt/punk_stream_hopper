@@ -2,13 +2,16 @@
 
 #include <windows.h>
 #include <dpapi.h>
+#include <dxgi.h>
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
+#include <wrl/client.h>
 
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +20,7 @@
 #include "desktop_input.h"
 #include "fullscreen_window.h"
 #include "input_mapping.h"
+#include "native_hevc_decoder.h"
 
 namespace punk_windows {
 namespace {
@@ -204,13 +208,30 @@ class PunkWindowsPlugin : public flutter::Plugin {
     channel_.SetMethodCallHandler(
         [this](const MethodCall<EncodableValue>& call,
                std::unique_ptr<MethodResult<EncodableValue>> result) {
+          if (call.method_name() == "pushNativeHevcFrame") {
+            const auto* arguments = call.arguments()
+                                        ? std::get_if<EncodableMap>(call.arguments())
+                                        : nullptr;
+            HandleNativeHevcPush(arguments, std::move(result));
+            return;
+          }
           Handle(call, *result);
         });
   }
 
-  ~PunkWindowsPlugin() override { channel_.SetMethodCallHandler(nullptr); }
+  ~PunkWindowsPlugin() override {
+    channel_.SetMethodCallHandler(nullptr);
+    while (!native_decoders_.empty()) {
+      CloseNativeHevc(native_decoders_.begin()->first);
+    }
+  }
 
  private:
+  struct DecoderTexture {
+    std::unique_ptr<NativeHevcDecoder> decoder;
+    std::unique_ptr<flutter::TextureVariant> texture;
+  };
+
   void Handle(const MethodCall<EncodableValue>& call,
               MethodResult<EncodableValue>& result) {
     const auto* arguments = call.arguments()
@@ -219,6 +240,13 @@ class PunkWindowsPlugin : public flutter::Plugin {
     const auto& method = call.method_name();
     if (method == "protectTrustState" || method == "unprotectTrustState") {
       HandleTrustState(method == "protectTrustState", arguments, result);
+    } else if (method == "createNativeHevcDecoder") {
+      HandleNativeHevcCreate(arguments, result);
+    } else if (method == "closeNativeHevcDecoder") {
+      const auto texture_id = IntegerField(arguments, "textureId");
+      if (!texture_id) return InvalidArguments(result);
+      CloseNativeHevc(*texture_id);
+      result.Success();
     } else if (method == "move" || method == "button") {
       HandlePointer(method, arguments, result);
     } else if (method == "scroll") {
@@ -267,6 +295,106 @@ class PunkWindowsPlugin : public flutter::Plugin {
     } else {
       result.NotImplemented();
     }
+  }
+
+  void HandleNativeHevcCreate(const EncodableMap* arguments,
+                             MethodResult<EncodableValue>& result) {
+    const auto width = IntegerField(arguments, "width");
+    const auto height = IntegerField(arguments, "height");
+    const auto fps = IntegerField(arguments, "fps");
+    if (!width || *width < 2 || *width > 7680 || *width % 2 != 0 ||
+        !height || *height < 2 || *height > 7680 || *height % 2 != 0 ||
+        *width * *height > 3840 * 2160 || !fps || *fps < 1 || *fps > 120) {
+      return InvalidArguments(result);
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    if (!registrar_->GetGraphicsAdapter(adapter.GetAddressOf())) {
+      result.Error("windows_native_hevc", "Flutter has no DXGI graphics adapter");
+      return;
+    }
+    std::string error;
+    auto decoder = NativeHevcDecoder::Create(
+        adapter.Get(), static_cast<std::uint32_t>(*width),
+        static_cast<std::uint32_t>(*height), static_cast<std::uint32_t>(*fps),
+        error);
+    if (!decoder) {
+      result.Error("windows_native_hevc", error);
+      return;
+    }
+    auto lease = std::make_shared<DecoderTexture>();
+    lease->decoder = std::move(decoder);
+    lease->texture = std::make_unique<flutter::TextureVariant>(
+        flutter::GpuSurfaceTexture(
+            kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle,
+            [decoder = lease->decoder.get()](std::size_t, std::size_t) {
+              return decoder->ReadTexture();
+            }));
+    auto* textures = registrar_->texture_registrar();
+    const auto texture_id = textures->RegisterTexture(lease->texture.get());
+    if (texture_id == -1) {
+      result.Error("windows_native_hevc", "Flutter rejected the shared GPU texture");
+      return;
+    }
+    lease->decoder->SetFrameAvailable([textures, texture_id] {
+      textures->MarkTextureFrameAvailable(texture_id);
+    });
+    native_decoders_.emplace(texture_id, std::move(lease));
+    result.Success(EncodableValue(texture_id));
+  }
+
+  void HandleNativeHevcPush(
+      const EncodableMap* arguments,
+      std::unique_ptr<MethodResult<EncodableValue>> result) {
+    const auto texture_id = IntegerField(arguments, "textureId");
+    const auto timestamp = IntegerField(arguments, "timestampUs");
+    const auto* key_frame = Field<bool>(arguments, "keyFrame");
+    const auto* bytes = Field<std::vector<std::uint8_t>>(arguments, "data");
+    if (!texture_id || !timestamp || !key_frame || !bytes || bytes->empty() ||
+        bytes->size() > NativeHevcDecoder::kMaxAccessUnitBytes) {
+      return InvalidArguments(*result);
+    }
+    const auto found = native_decoders_.find(*texture_id);
+    if (found == native_decoders_.end()) {
+      result->Error("windows_native_hevc", "Native HEVC decoder is closed");
+      return;
+    }
+    auto completion = std::shared_ptr<MethodResult<EncodableValue>>(std::move(result));
+    found->second->decoder->Push(
+        *bytes, *timestamp, *key_frame,
+        [completion = std::move(completion)](NativeHevcDecoder::Status status,
+                                              const std::string& error) {
+          using Status = NativeHevcDecoder::Status;
+          switch (status) {
+            case Status::kReady:
+            case Status::kBuffered:
+              completion->Success(EncodableValue(status == Status::kReady));
+              break;
+            case Status::kBusy:
+              completion->Error("windows_native_hevc_busy",
+                                "Native HEVC queue overflow; send a key frame");
+              break;
+            case Status::kNeedKeyFrame:
+              completion->Error("windows_native_hevc_keyframe",
+                                "Native HEVC decoder needs a key frame");
+              break;
+            case Status::kClosed:
+              completion->Error("windows_native_hevc", "Native HEVC decoder is closed");
+              break;
+            case Status::kFailed:
+              completion->Error("windows_native_hevc", error);
+              break;
+          }
+        });
+  }
+
+  void CloseNativeHevc(std::int64_t texture_id) {
+    const auto found = native_decoders_.find(texture_id);
+    if (found == native_decoders_.end()) return;
+    auto lease = std::move(found->second);
+    native_decoders_.erase(found);
+    lease->decoder->Close();
+    registrar_->texture_registrar()->UnregisterTexture(
+        texture_id, [lease = std::move(lease)] {});
   }
 
   void HandlePointer(const std::string& method, const EncodableMap* arguments,
@@ -344,6 +472,7 @@ class PunkWindowsPlugin : public flutter::Plugin {
   MethodChannel<EncodableValue> channel_;
   DesktopInput input_;
   FullscreenWindow fullscreen_;
+  std::map<std::int64_t, std::shared_ptr<DecoderTexture>> native_decoders_;
 };
 
 }  // namespace

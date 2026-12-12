@@ -35,6 +35,7 @@ class _DesktopFake extends DesktopController {
   final discoveredConnections = <String>[];
   final trustedAddresses = <String>{};
   final connectionProfiles = <StreamProfile?>[];
+  final connectionDesktopSizes = <StreamDesktopSize?>[];
   final connectionDisplayModes = <StreamDisplayMode?>[];
   final connectionTransports = <({bool tcpOnly, bool lanOnly})>[];
   final pairingDecisions = <bool>[];
@@ -67,6 +68,7 @@ class _DesktopFake extends DesktopController {
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -74,6 +76,7 @@ class _DesktopFake extends DesktopController {
   }) async {
     connections.add(invitation);
     connectionProfiles.add(profile);
+    connectionDesktopSizes.add(desktopSize);
     connectionDisplayModes.add(displayMode);
     connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (invitationNeedsConfirmation &&
@@ -91,6 +94,7 @@ class _DesktopFake extends DesktopController {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -98,6 +102,7 @@ class _DesktopFake extends DesktopController {
   }) async {
     discoveredConnections.add(address);
     connectionProfiles.add(profile);
+    connectionDesktopSizes.add(desktopSize);
     connectionDisplayModes.add(displayMode);
     connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (!isTrustedDiscovered(address) && !await _confirmConnection(confirm)) {
@@ -452,7 +457,6 @@ void main() {
         'Дисплей хоста',
         'Отдельный виртуальный дисплей',
       );
-      await selectSetting(tester, 'Транспорт', 'TCP (эксперимент)');
       final localRoute = find.text('Только локальный маршрут');
       await tester.ensureVisible(localRoute);
       await tester.tap(localRoute);
@@ -461,7 +465,9 @@ void main() {
 
       expect(controller.discoveredConnections, [address]);
       expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
-      expect(controller.connectionTransports, [(tcpOnly: true, lanOnly: true)]);
+      expect(controller.connectionTransports, [
+        (tcpOnly: false, lanOnly: true),
+      ]);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsOneWidget);
     });
@@ -481,14 +487,13 @@ void main() {
       expect(surface, findsNothing);
     });
 
-    testWidgets('Приглашение передаёт разрешение, FPS и TCP', (tester) async {
+    testWidgets('Приглашение передаёт разрешение и FPS', (tester) async {
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
 
       await selectSetting(tester, 'Разрешение', '1440p');
       await selectSetting(tester, 'Частота кадров', '30 FPS');
-      await selectSetting(tester, 'Транспорт', 'TCP (эксперимент)');
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
@@ -496,9 +501,56 @@ void main() {
         (width: 2560, height: 1440, fps: 30),
       ]);
       expect(controller.connectionTransports, [
-        (tcpOnly: true, lanOnly: false),
+        (tcpOnly: false, lanOnly: false),
       ]);
       expect(surface, findsOneWidget);
+    });
+
+    testWidgets('Снимает размер монитора в момент подключения', (tester) async {
+      tester.view.display.size = const Size(2560, 1440);
+      addTearDown(tester.view.display.resetSize);
+      await showWorkspace(tester);
+      await openPairing(tester);
+      await tester.enterText(invitation, 'punk://remote-invitation');
+      tester.view.display.size = const Size(5120, 1440);
+      await tester.pump();
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
+
+      expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
+      expect(controller.connectionProfiles, [null]);
+    });
+
+    testWidgets('Свои размеры рабочего стола и видео передаются отдельно', (
+      tester,
+    ) async {
+      tester.view.display.size = const Size(5120, 1440);
+      addTearDown(tester.view.display.resetSize);
+      await showWorkspace(tester);
+      await openPairing(tester);
+      await tester.enterText(invitation, 'punk://remote-invitation');
+      await selectSetting(
+        tester,
+        'Разрешение рабочего стола',
+        'Своё разрешение',
+      );
+      final desktopWidth = find.byKey(const ValueKey('desktopResolutionWidth'));
+      await tester.ensureVisible(desktopWidth);
+      await tester.enterText(desktopWidth, '5001');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(connect).onPressed, isNull);
+
+      await tester.enterText(desktopWidth, '5000');
+      await tester.pump();
+      await selectSetting(tester, 'Разрешение', '2560 × 720');
+      await selectSetting(tester, 'Частота кадров', '60 FPS');
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
+
+      expect(controller.connectionDesktopSizes, [(width: 5000, height: 1440)]);
+      expect(controller.connectionProfiles, [
+        (width: 2560, height: 720, fps: 60),
+      ]);
     });
 
     testWidgets('Хост вводит код для одобрения запроса поверх просмотра', (

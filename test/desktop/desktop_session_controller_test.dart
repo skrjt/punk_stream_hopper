@@ -76,6 +76,7 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
     required Future<bool> Function(String code) confirm,
     required VoidCallback onClosed,
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -92,6 +93,7 @@ class _LegacyLanPeer extends LanDesktopPlatform<MediaDesktopClientSession> {
     PairingInvitation invitation, {
     required VoidCallback onClosed,
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,

@@ -142,6 +142,10 @@ void main() {
       jitterMs: 34,
       jitterBufferMs: 26,
       droppedFrames: 4,
+      averageDecodeMs: 3.5,
+      decoderImplementation: 'FFmpeg',
+      keyFramesDecoded: 2,
+      freezeCount: 1,
       codec: 'H.264',
       packetLossPercent: null,
       roundTripMs: null,
@@ -180,6 +184,12 @@ void main() {
     expect(measurements, findsOneWidget);
     expect(find.text('TCP · Джиттер 34,0 мс'), findsOneWidget);
     expect(find.text('Высокий джиттер'), findsOneWidget);
+    expect(
+      find.text(
+        'Декодирование 3,5 мс/кадр · FFmpeg · Ключевых кадров: 2 · Пауз: 1',
+      ),
+      findsOneWidget,
+    );
     expect(
       find.text(
         'Фоновый режим · до 15 FPS · Буфер 26,0 мс · Пропущено кадров: 4',

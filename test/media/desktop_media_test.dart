@@ -425,21 +425,28 @@ void main() {
       );
     });
 
-    test(
-      'Инициализирует WebRTC со стандартным буфером воспроизведения',
-      () async {
+    for (final (target, lowLatency) in [
+      (TargetPlatform.macOS, false),
+      (TargetPlatform.windows, true),
+    ]) {
+      test('Настраивает буфер воспроизведения для ${target.name}', () async {
         final wasInitialized = WebRTC.initialized;
+        final previousTarget = debugDefaultTargetPlatformOverride;
         WebRTC.initialized = false;
-        addTearDown(() => WebRTC.initialized = wasInitialized);
+        debugDefaultTargetPlatformOverride = target;
+        addTearDown(() {
+          WebRTC.initialized = wasInitialized;
+          debugDefaultTargetPlatformOverride = previousTarget;
+        });
         platform.gathersImmediately = true;
         final session = await media.openClient(onClosed: () {});
         addTearDown(session.close);
 
         expect(platform.calls.first.method, 'initialize');
         final options = platform.argumentsFor('initialize').single['options'];
-        expect(options, isNot(contains('zeroPlayoutDelay')));
-      },
-    );
+        expect(options, lowLatency ? {'zeroPlayoutDelay': true} : isEmpty);
+      });
+    }
 
     test('Возвращает предложение после сбора локального кандидата', () async {
       final opening = media.openClient(onClosed: () {});
@@ -757,6 +764,8 @@ void main() {
         'sdpFmtpLine': 'packetization-mode=1;profile-level-id=640c1f',
       };
       const rtx = {'mimeType': 'video/rtx', 'clockRate': 90000};
+      const hevc = {'mimeType': 'video/H265', 'clockRate': 90000};
+      const vp9 = {'mimeType': 'video/VP9', 'clockRate': 90000};
 
       setUp(() {
         debugDefaultTargetPlatformOverride = TargetPlatform.windows;
@@ -798,6 +807,42 @@ void main() {
         expect(platform.argumentsFor('setCodecPreferences'), isEmpty);
       });
 
+      test('Предпочитает HEVC, сохраняя H.264 для совместимости', () async {
+        platform.receiverCodecs = [vp8, h264Baseline, hevc, rtx];
+        final session = await const DesktopMedia(preferHevc: true)
+            .openClient(onClosed: () {});
+        addTearDown(session.close);
+
+        expect(platform.argumentsFor('setCodecPreferences'), [
+          containsPair('codecs', [hevc, h264Baseline, vp8, rtx]),
+        ]);
+      });
+
+      test('Использует H.264, если HEVC отсутствует', () async {
+        platform.receiverCodecs = [vp8, h264Baseline, rtx];
+        final session = await const DesktopMedia(preferHevc: true)
+            .openClient(onClosed: () {});
+        addTearDown(session.close);
+
+        expect(platform.argumentsFor('setCodecPreferences'), [
+          containsPair('codecs', [h264Baseline, vp8, rtx]),
+        ]);
+      });
+
+      test(
+        'Предпочитает запрошенный VP9 и оставляет H.264 в предложении',
+        () async {
+          platform.receiverCodecs = [vp8, h264Baseline, vp9, rtx];
+          final session = await const DesktopMedia(preferredVideoCodec: 'VP9')
+              .openClient(onClosed: () {});
+          addTearDown(session.close);
+
+          expect(platform.argumentsFor('setCodecPreferences'), [
+            containsPair('codecs', [vp9, h264Baseline, vp8, rtx]),
+          ]);
+        },
+      );
+
       test('Продолжает согласование при отказе нативного API', () async {
         platform
           ..receiverCodecs = [vp8, h264Baseline]
@@ -808,6 +853,21 @@ void main() {
         expect(platform.argumentsFor('setCodecPreferences'), hasLength(1));
         expect(session.offer, contains('a=candidate:'));
       });
+
+      test(
+        'Предпочитает H.264 High с сохранением остальных профилей',
+        () async {
+          platform.receiverCodecs = [vp8, h264Baseline, h264High, rtx];
+          final session = await const DesktopMedia(
+            preferredVideoCodec: 'H264-High',
+          ).openClient(onClosed: () {});
+          addTearDown(session.close);
+
+          expect(platform.argumentsFor('setCodecPreferences'), [
+            containsPair('codecs', [h264High, h264Baseline, vp8, rtx]),
+          ]);
+        },
+      );
     });
 
     test('Освобождает ресурсы без локальных кандидатов', () async {
@@ -908,6 +968,8 @@ void main() {
       );
       const selected = (width: 1920, height: 1080, fps: 30);
       await controller.connect(invite.code, profile: selected);
+      expect(controller.reduceQualityWhenUnfocused, isFalse);
+      controller.setReduceQualityWhenUnfocused(true);
 
       final messages = StreamController<List<dynamic>>();
       final iterator = StreamIterator(messages.stream);
@@ -967,6 +1029,11 @@ void main() {
               'jitter': 0.035,
               'codecId': 'video-codec',
               'framesDropped': 11,
+              'framesDecoded': 100,
+              'totalDecodeTime': 0.3,
+              'keyFramesDecoded': 1,
+              'freezeCount': 3,
+              'decoderImplementation': 'D3D11',
               'jitterBufferDelay': 2.0,
               'jitterBufferEmittedCount': 100,
             },
@@ -1028,6 +1095,8 @@ void main() {
         expect(measured.candidateProtocol, 'UDP');
         expect(measured.codec, 'H.264');
         expect(measured.jitterBufferMs, isNull);
+        expect(measured.averageDecodeMs, isNull);
+        expect(measured.decoderImplementation, 'D3D11');
         expect(measured.host, isNull);
 
         final updated = Completer<void>();
@@ -1043,6 +1112,10 @@ void main() {
           'values': {
             ...platform.stats[0]['values'] as Map<String, Object>,
             'framesDropped': 14,
+            'framesDecoded': 120,
+            'totalDecodeTime': 0.38,
+            'keyFramesDecoded': 2,
+            'freezeCount': 4,
             'jitterBufferDelay': 2.6,
             'jitterBufferEmittedCount': 120,
           },
@@ -1053,6 +1126,12 @@ void main() {
           closeTo(30, 0.01),
         );
         expect(session.streamDiagnostics.value!.droppedFrames, 3);
+        expect(
+          session.streamDiagnostics.value!.averageDecodeMs,
+          closeTo(4, 0.01),
+        );
+        expect(session.streamDiagnostics.value!.keyFramesDecoded, 1);
+        expect(session.streamDiagnostics.value!.freezeCount, 1);
       },
     );
 
@@ -1330,10 +1409,11 @@ void main() {
           platform.argumentsFor('rtpSenderSetParameters').last as Map;
       expect(
         parameters['parameters'],
-        containsPair('degradationPreference', 'maintain-framerate'),
+        containsPair('degradationPreference', 'maintain-resolution'),
       );
       final encodings = parameters['parameters']['encodings'] as List;
       expect(encodings.single, containsPair('maxFramerate', 30));
+      expect(encodings.single, isNot(contains('minBitrate')));
       expect(
         encodings.single,
         containsPair('scaleResolutionDownBy', closeTo(4 / 3, 0.0001)),
@@ -1370,8 +1450,11 @@ void main() {
     });
 
     test(
-      'Захватывает выбранный основной экран с заданным пределом FPS',
+      'Захватывает выбранный экран macOS с заданным FPS и минимумом битрейта',
       () async {
+        final previousTarget = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        addTearDown(() => debugDefaultTargetPlatformOverride = previousTarget);
         platform.gathersImmediately = true;
         platform.localType = 'answer';
 
@@ -1393,9 +1476,10 @@ void main() {
             platform.argumentsFor('rtpSenderSetParameters').single as Map;
         expect(
           sender['parameters'],
-          containsPair('degradationPreference', 'maintain-framerate'),
+          containsPair('degradationPreference', 'maintain-resolution'),
         );
         final encodings = sender['parameters']['encodings'] as List;
+        expect(encodings.single, containsPair('minBitrate', 10000000));
         expect(
           encodings.single,
           containsPair('scaleResolutionDownBy', closeTo(4 / 3, 0.0001)),

@@ -22,8 +22,9 @@ final class WindowsRemoteDesktopPlatform
   @override
   Future<ScreenCaptureSource> pinInputTarget(
     StreamDesktopSize size,
-    StreamDisplayMode displayMode,
-  ) async {
+    StreamDisplayMode displayMode, {
+    required int refreshRate,
+  }) async {
     if (displayMode == StreamDisplayMode.extended) {
       throw const SignalException(HttpStatus.notImplemented);
     }

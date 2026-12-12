@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import FlutterMacOS
+import PunkVirtualDisplay
 import ScreenCaptureKit
 
 public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
@@ -10,12 +11,16 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
     let width: Int
     let height: Int
     let primary: Bool
+    let refreshRate: Int
   }
 
   private weak var view: NSView?
   private let input = DesktopInput()
+  private let benchmarkExistingDisplay =
+    ProcessInfo.processInfo.environment["PUNK_HEVC_BENCHMARK_EXISTING_DISPLAY"] == "1"
   private var virtualHost: VirtualHost?
   private var targetEvents: FlutterEventSink?
+  private var nativeHevcEvents: FlutterStreamHandler?
   private let trustQueue = DispatchQueue(label: "dev.punk.punkStreamHopper.trust")
 
   private override init() {
@@ -37,11 +42,23 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
     let events = FlutterEventChannel(
       name: "punk_stream_hopper/macos/target", binaryMessenger: registrar.messenger)
     events.setStreamHandler(plugin)
+    if #available(macOS 13.0, *) {
+      let nativeHevc = NativeHevcCaptureChannel()
+      plugin.nativeHevcEvents = nativeHevc
+      let nativeFrames = FlutterEventChannel(
+        name: "punk_macos/native_hevc_frames", binaryMessenger: registrar.messenger)
+      nativeFrames.setStreamHandler(nativeHevc)
+      beginNativeHevcCaptureProbeIfRequested()
+    }
   }
 
   public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
     NotificationCenter.default.removeObserver(self)
     targetEvents = nil
+    if #available(macOS 13.0, *) {
+      (nativeHevcEvents as? NativeHevcCaptureChannel)?.detach()
+    }
+    nativeHevcEvents = nil
     stopHostingDisplay()
   }
 
@@ -61,6 +78,9 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
     let primaryLost = virtualHost.map { $0.primary && !isPrimaryWorkspace($0.id) } ?? false
     if input.hasTarget && (!input.targetIsCurrent || primaryLost) {
       input.clearTarget()
+      if #available(macOS 13.0, *) {
+        (nativeHevcEvents as? NativeHevcCaptureChannel)?.stop()
+      }
       targetEvents?("targetLost")
     }
   }
@@ -71,6 +91,9 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
 
   private func stopHostingDisplay() {
     input.clearTarget()
+    if #available(macOS 13.0, *) {
+      (nativeHevcEvents as? NativeHevcCaptureChannel)?.stop()
+    }
     virtualHost?.process.stop()
     virtualHost = nil
   }
@@ -78,6 +101,27 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let values = call.arguments as? [String: Any] ?? [:]
     switch call.method {
+    case "startNativeHevcCapture":
+      guard #available(macOS 13.0, *),
+        let nativeHevc = nativeHevcEvents as? NativeHevcCaptureChannel
+      else {
+        result(hostError("system", "Для захвата HEVC требуется macOS 13 или новее."))
+        return
+      }
+      nativeHevc.start(values, result: result)
+    case "requestNativeHevcKeyframe":
+      if #available(macOS 13.0, *) {
+        (nativeHevcEvents as? NativeHevcCaptureChannel)?.requestKeyFrame()
+      }
+      result(nil)
+    case "stopNativeHevcCapture":
+      if #available(macOS 13.0, *),
+        let nativeHevc = nativeHevcEvents as? NativeHevcCaptureChannel
+      {
+        nativeHevc.stop(result: result)
+      } else {
+        result(nil)
+      }
     case "protectTrustState", "unprotectTrustState":
       transformTrustState(
         values: values, protecting: call.method == "protectTrustState", result: result
@@ -96,15 +140,24 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         result(nil)
         return
       }
+      let refreshRate = values["refreshRate"] as? Int ?? 60
       guard let width = values["width"] as? Int, let height = values["height"] as? Int,
         let primary = values["primary"] as? Bool,
-        (2...3840).contains(width), (2...2160).contains(height)
+        [60, 90, 120].contains(refreshRate),
+        let pixelWidth = UInt32(exactly: width), let pixelHeight = UInt32(exactly: height),
+        PunkVirtualDisplaySupportsGeometry(pixelWidth, pixelHeight)
       else {
         result(hostError("display", "Некорректные параметры дисплея."))
         return
       }
       Task { @MainActor in
-        guard let capture = await configureDisplay(width: width, height: height, primary: primary)
+        let capture = if benchmarkExistingDisplay {
+          existingDisplayForBenchmark(width: width, height: height, refreshRate: refreshRate)
+        } else {
+          await configureDisplay(width: width, height: height, primary: primary,
+                                 refreshRate: refreshRate)
+        }
+        guard let capture
         else {
           result(hostError(
             "virtual_display", primary
@@ -133,6 +186,10 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
       input.releaseAll()
       result(nil)
     case "move", "button", "scroll", "key":
+      if benchmarkExistingDisplay {
+        result(nil)
+        return
+      }
       guard input.targetIsCurrent && CGPreflightPostEventAccess() else {
         input.clearTarget()
         result(hostError("input", "Дисплей изменился или доступ к управлению отозван."))
@@ -188,36 +245,37 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
 
   @available(macOS 13.0, *)
   @MainActor
-  private func configureDisplay(width: Int, height: Int, primary: Bool) async -> (
+  private func configureDisplay(width: Int, height: Int, primary: Bool, refreshRate: Int) async -> (
     target: DisplayTarget, width: Int, height: Int
   )? {
     let previous = virtualHost
     stopHostingDisplay()
     await previous?.process.close()
 
-    let fullWidth = width & ~1
-    let fullHeight = height & ~1
-    var candidates = [(fullWidth, fullHeight)]
-    if fullWidth == 3840 {
+    let candidates: [(Int, Int)] = [4, 3, 2].flatMap { scale in
+      let candidateWidth = (width * scale / 4) & ~1
+      let candidateHeight = (height * scale / 4) & ~1
       // Some versions of WindowServer reject a 3840-wide mode at 1x scale.
-      candidates.append((3838, fullHeight))
-    }
-    for scale in [0.75, 0.5] {
-      candidates.append((Int(Double(width) * scale) & ~1, Int(Double(height) * scale) & ~1))
+      if candidateWidth == 3840 {
+        return [(candidateWidth, candidateHeight), (3838, candidateHeight)]
+      }
+      return [(candidateWidth, candidateHeight)]
     }
     for (pixelWidth, pixelHeight) in candidates {
-      guard pixelWidth >= 320 && pixelHeight >= 240 else { break }
+      guard PunkVirtualDisplaySupportsGeometry(UInt32(pixelWidth), UInt32(pixelHeight))
+      else { break }
       do {
         let process = try VirtualDisplayProcess(
-          width: pixelWidth, height: pixelHeight, primary: primary)
+          width: pixelWidth, height: pixelHeight, primary: primary, refreshRate: refreshRate)
         if let id = try await process.displayID() {
           let configured = VirtualHost(
-            process: process, id: id, width: pixelWidth, height: pixelHeight, primary: primary)
+            process: process, id: id, width: pixelWidth, height: pixelHeight, primary: primary,
+            refreshRate: refreshRate)
           for _ in 0..<12 {
             if let capture = await captureTarget(virtual: configured) {
               virtualHost = configured
-              NSLog("Punk virtual display ready: id=%u %dx%d primary=%d",
-                id, pixelWidth, pixelHeight, primary ? 1 : 0)
+              NSLog("Punk virtual display ready: id=%u %dx%d @ %d Hz primary=%d",
+                id, pixelWidth, pixelHeight, refreshRate, primary ? 1 : 0)
               return capture
             }
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -246,13 +304,27 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
       let height = Int((Double(screen.height) * target.pixelScale).rounded())
       // flutter_webrtc 1.7.0 рассчитывает разрешение ScreenCaptureKit через CGDisplayMode.
       guard let mode = CGDisplayCopyDisplayMode(id), mode.width > 0,
-        width == virtual.width, height == virtual.height
+        width == virtual.width, height == virtual.height,
+        virtual.refreshRate == 60 || abs(mode.refreshRate - Double(virtual.refreshRate)) < 0.5
       else { return nil }
       return (target, width, height)
     } catch {
       NSLog("Punk display enumeration: %@", error.localizedDescription)
       return nil
     }
+  }
+
+  @MainActor
+  private func existingDisplayForBenchmark(width: Int, height: Int, refreshRate: Int) -> (
+    target: DisplayTarget, width: Int, height: Int
+  )? {
+    let id = CGMainDisplayID()
+    guard let mode = CGDisplayCopyDisplayMode(id),
+          mode.pixelWidth == width, mode.pixelHeight == height,
+          refreshRate == 60 || abs(mode.refreshRate - Double(refreshRate)) < 0.5,
+          let target = DisplayTarget(id: id)
+    else { return nil }
+    return (target, width, height)
   }
 
   private func permissions(prompt: Bool) -> FlutterError? {
@@ -264,7 +336,7 @@ public final class PunkMacosPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
           + "и снова включите приём."
       )
     }
-    if !CGPreflightPostEventAccess() && !(prompt && CGRequestPostEventAccess()) {
+    if !benchmarkExistingDisplay, !CGPreflightPostEventAccess(), !(prompt && CGRequestPostEventAccess()) {
       return hostError(
         "accessibility_permission",
         "Разрешите управление для Punk Stream Hopper в разделе «Универсальный доступ» "

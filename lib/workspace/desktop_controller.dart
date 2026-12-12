@@ -17,10 +17,13 @@ abstract class DesktopController extends ChangeNotifier {
   bool isTrustedDiscovered(String address) => false;
   ValueListenable<StreamDiagnostics?>? get streamDiagnostics => null;
   bool get showStreamDiagnostics => true;
-  bool get reduceQualityWhenUnfocused => true;
+  bool get reduceQualityWhenUnfocused => false;
   bool get backgroundQualityRequested => false;
   int? get automaticFrameRateLimit => null;
   StreamProfile? get requestedStreamProfile => null;
+  StreamDesktopSize? get requestedDesktopSize => null;
+  StreamDesktopSize? get actualDesktopSize => null;
+  StreamProfile? get targetStreamProfile => requestedStreamProfile;
 
   void decidePairing(bool approved) {}
   void setShowStreamDiagnostics(bool visible) {}
@@ -37,6 +40,7 @@ abstract class DesktopController extends ChangeNotifier {
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -45,6 +49,7 @@ abstract class DesktopController extends ChangeNotifier {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,

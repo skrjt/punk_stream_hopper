@@ -4,17 +4,20 @@ part of 'desktop_media.dart';
 final class MediaHostSession {
   MediaHostSession._({
     required RTCPeerConnection peer,
-    required MediaStream capture,
+    required Future<void> Function() release,
     required this.answer,
     required void Function(String) onInput,
     required void Function() onClosed,
+    required ScreenCaptureSource? screen,
+    _NativeHevcSender? nativeHevc,
     Future<StreamProfile> Function(StreamProfile)? tune,
-  }) : _connection = _MediaPeer(
-         peer,
-         onClosed: onClosed,
-         release: capture.dispose,
-       ) {
+  }) : _nativeHevc = nativeHevc,
+       _connection = _MediaPeer(peer, onClosed: onClosed, release: release) {
     peer.onDataChannel = (channel) {
+      if (channel.label == _nativeHevcLabel && nativeHevc != null) {
+        nativeHevc.bind(channel, _connection.connectionLost);
+        return;
+      }
       if (channel.label != _inputLabel || _input != null) return;
       _input = channel;
       _connection.watchInput(channel);
@@ -26,6 +29,18 @@ final class MediaHostSession {
                 when id > 0) {
               unawaited(_sendStats(channel, id));
             }
+          } else if (payload == '["$_desktopGeometry"]') {
+            if (screen != null && !_sentGeometry) {
+              _sentGeometry = true;
+              unawaited(_sendGeometry(channel, screen));
+            }
+          } else if (payload == _directHevcTcpRequest && nativeHevc != null) {
+            nativeHevc.openDirectTcp(channel);
+          } else if (payload == _directHevcTcpFallback && nativeHevc != null) {
+            nativeHevc.useDataChannel();
+          } else if (payload == _nativeHevcKeyframeRequest &&
+              nativeHevc != null) {
+            nativeHevc.requestKeyFrame();
           } else if (payload.startsWith('["$_tuneProfile"')) {
             if (_decodeControl(payload)
                 case [
@@ -36,9 +51,11 @@ final class MediaHostSession {
                   final int fps,
                 ]
                 when id >= 0 &&
-                    (width >= 2 && width <= 3840) &&
-                    (height >= 2 && height <= 2160) &&
-                    (fps >= 1 && fps <= 60)) {
+                    isValidStreamProfile((
+                      width: width,
+                      height: height,
+                      fps: fps,
+                    ))) {
               unawaited(
                 _applyTuning(channel, id, (
                   width: width,
@@ -56,17 +73,34 @@ final class MediaHostSession {
   }
 
   final _MediaPeer _connection;
+  final _NativeHevcSender? _nativeHevc;
   final _measurements = _HostMediaDiagnostics();
   final _statsRateLimit = Stopwatch();
   RTCDataChannel? _input;
   bool _isTuning = false;
   bool _readingStats = false;
+  bool _sentGeometry = false;
 
   /// Ответ WebRTC с локальными ICE-кандидатами для канала согласования
   final String answer;
 
   /// Останавливает захват и освобождает соединение
   Future<void> close() => _connection.close();
+
+  Future<void> _sendGeometry(
+    RTCDataChannel channel,
+    ScreenCaptureSource screen,
+  ) async {
+    try {
+      await channel.send(
+        RTCDataChannelMessage(
+          jsonEncode([_desktopGeometry, screen.width, screen.height]),
+        ),
+      );
+    } catch (_) {
+      // Диагностика не влияет на видео и ввод.
+    }
+  }
 
   Future<void> _sendStats(RTCDataChannel channel, int id) async {
     if (_readingStats ||
@@ -85,16 +119,17 @@ final class MediaHostSession {
         return;
       }
       final host = _measurements.read(reports);
+      final native = _nativeHevc;
       final payload = jsonEncode([
         _hostStatsReply,
         id,
         host.captureFps,
-        host.encodedFps,
+        native?.readEncodedFps() ?? host.encodedFps,
         host.averageEncodeMs,
         host.availableOutgoingMbps,
         host.qualityLimitationReason,
-        host.encoderImplementation,
-        host.powerEfficientEncoder,
+        native == null ? host.encoderImplementation : 'VideoToolbox HEVC',
+        native == null ? host.powerEfficientEncoder : true,
       ]);
       if (payload.length <= _hostStatsReplyLimit) {
         await channel.send(RTCDataChannelMessage(payload));

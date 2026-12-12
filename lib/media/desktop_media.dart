@@ -1,28 +1,48 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io'
+    show
+        File,
+        FileMode,
+        FileSystemException,
+        InternetAddress,
+        Platform,
+        SocketException;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:punk_macos/punk_macos.dart';
+import 'package:punk_windows/punk_windows.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/stream_diagnostics.dart';
+import 'direct_hevc_tcp.dart';
+import 'native_hevc_wire.dart';
 
 part 'media_client_session.dart';
 part 'media_host_session.dart';
 part 'media_peer.dart';
 part 'media_diagnostics.dart';
+part 'native_hevc_session.dart';
 
 /// Идентификатор источника WebRTC и размеры захвата в физических пикселях.
 typedef ScreenCaptureSource = ({String sourceId, int width, int height});
 
 /// Адаптер трансляции экрана и передачи ввода по локальной сети.
 class DesktopMedia {
-  const DesktopMedia({this.screen});
+  const DesktopMedia({
+    this.screen,
+    this.preferHevc = false,
+    this.preferredVideoCodec,
+  });
 
   /// При отсутствии выбранного источника доступен захват единственного экрана.
   final ScreenCaptureSource? screen;
+  final bool preferHevc;
+  final String? preferredVideoCodec;
 
   /// Принимает предложение авторизованного клиента и захватывает экран
   ///
@@ -35,10 +55,23 @@ class DesktopMedia {
     required int fps,
     required void Function(String) onInput,
     required void Function() onClosed,
+    InternetAddress? directTcpAddress,
   }) async {
     RangeError.checkValueInInterval(width, 1, 16384, 'width');
     RangeError.checkValueInInterval(height, 1, 16384, 'height');
     RangeError.checkValueInInterval(fps, 1, 240, 'fps');
+    if (_nativeHevcLine.hasMatch(offer)) {
+      return _acceptNativeHevc(
+        offer,
+        (width: width, height: height, fps: fps),
+        onInput,
+        onClosed,
+        directTcpAddress,
+      );
+    }
+    if (fps > 60) {
+      throw const FormatException('Для 90 или 120 FPS нужен нативный HEVC');
+    }
     final peer = await _createPeer();
     MediaStream? capture;
     try {
@@ -69,10 +102,11 @@ class DesktopMedia {
       );
       return MediaHostSession._(
         peer: peer,
-        capture: capture,
+        release: capture.dispose,
         answer: answer,
         onInput: onInput,
         onClosed: onClosed,
+        screen: display,
         tune: display == null
             ? null
             : (profile) => _fitEncoding(sender, display, profile),
@@ -83,13 +117,86 @@ class DesktopMedia {
     }
   }
 
+  Future<MediaHostSession> _acceptNativeHevc(
+    String offer,
+    StreamProfile requested,
+    void Function(String) onInput,
+    VoidCallback onClosed,
+    InternetAddress? directTcpAddress,
+  ) async {
+    final display = screen;
+    if (defaultTargetPlatform != TargetPlatform.macOS || display == null) {
+      throw UnsupportedError('Нативный HEVC требует хост macOS');
+    }
+    final profile = encodingProfileForDesktop(requested, (
+      width: display.width,
+      height: display.height,
+    ));
+    if (!isValidStreamProfile(profile) ||
+        profile.width < 320 ||
+        profile.height < 240) {
+      throw const FormatException('Некорректный профиль нативного HEVC');
+    }
+    final peer = await _createPeer();
+    DirectHevcTcpServer? tcpServer;
+    try {
+      if (directTcpAddress != null && _directHevcTcpLine.hasMatch(offer)) {
+        try {
+          tcpServer = await DirectHevcTcpServer.bind(directTcpAddress);
+        } on SocketException {
+          // Use the HEVC data channel if this interface cannot listen.
+        }
+      }
+      await peer.setRemoteDescription(
+        RTCSessionDescription(_stripNativeHevcLines(offer), 'offer'),
+      );
+      final answer = await _gatherLocalDescription(
+        peer,
+        await peer.createAnswer(),
+        tcpOnly: _offersOnlyTcpCandidates(offer),
+      );
+      late final MediaHostSession session;
+      final sender = _NativeHevcSender(display, profile, (error, stack) {
+        if (session._connection.isOpen) {
+          _reportMediaError(error, stack, 'Захват и передача нативного HEVC');
+          session._connection.connectionLost();
+        }
+      }, tcpServer: tcpServer);
+      session = MediaHostSession._(
+        peer: peer,
+        release: sender.close,
+        nativeHevc: sender,
+        answer: _addNativeHevcLine(
+          answer,
+          profile,
+          directTcp: tcpServer != null,
+        ),
+        onInput: onInput,
+        onClosed: onClosed,
+        screen: display,
+      );
+      return session;
+    } catch (error, stack) {
+      await _disposeAfterSetupError(peer, tcpServer?.close);
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
+
   /// Готовит поверхность просмотра и предложение для согласования сеанса
   Future<MediaClientSession> openClient({
     required void Function() onClosed,
+    bool nativeHevc = false,
     bool tcpOnly = false,
     String? localLanAddress,
     String? remoteLanAddress,
+    InternetAddress? directTcpAddress,
   }) async {
+    if (nativeHevc && defaultTargetPlatform != TargetPlatform.windows) {
+      throw UnsupportedError('Нативный зритель HEVC требует Windows');
+    }
+    if (directTcpAddress != null && !nativeHevc) {
+      throw ArgumentError('Прямой TCP требует нативного HEVC.');
+    }
     if ((localLanAddress == null) != (remoteLanAddress == null)) {
       throw ArgumentError('Для прямого LAN-подключения укажите оба адреса.');
     }
@@ -97,18 +204,28 @@ class DesktopMedia {
         ? (local: localLanAddress, remote: remoteLanAddress)
         : null;
     final peer = await _createPeer();
-    final renderer = RTCVideoRenderer();
+    final renderer = nativeHevc ? null : RTCVideoRenderer();
     try {
-      await renderer.initialize();
-      final videoReceiver = await peer.addTransceiver(
-        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
-      );
-      await _preferH264(videoReceiver);
+      if (renderer != null) {
+        await renderer.initialize();
+        final videoReceiver = await peer.addTransceiver(
+          kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+          init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+        );
+        await _preferVideoCodecs(videoReceiver);
+      }
       final input = await peer.createDataChannel(
         _inputLabel,
         RTCDataChannelInit(),
       );
+      final nativeVideo = nativeHevc
+          ? await peer.createDataChannel(
+              _nativeHevcLabel,
+              RTCDataChannelInit()
+                ..ordered = false
+                ..maxRetransmits = 0,
+            )
+          : null;
       final offer = await _gatherLocalDescription(
         peer,
         await peer.createOffer(),
@@ -119,20 +236,34 @@ class DesktopMedia {
         renderer,
         input,
         peer: peer,
-        offer: offer,
+        offer: nativeHevc
+            ? _addNativeHevcLine(
+                offer,
+                null,
+                directTcp: directTcpAddress != null,
+              )
+            : offer,
+        nativeVideo: nativeVideo,
+        directTcpAddress: directTcpAddress,
         tcpOnly: tcpOnly,
         lanAddresses: lanAddresses,
         onClosed: onClosed,
       );
     } catch (error, stack) {
-      await _disposeAfterSetupError(peer, renderer.dispose);
+      await _disposeAfterSetupError(peer, renderer?.dispose);
       Error.throwWithStackTrace(error, stack);
     }
   }
 
   Future<RTCPeerConnection> _createPeer() async {
-    // Стандартный буфер WebRTC сглаживает неравномерную доставку по Wi-Fi.
-    await WebRTC.initialize();
+    const adaptivePlayout = bool.fromEnvironment('PUNK_ADAPTIVE_PLAYOUT');
+    final lowLatency =
+        !adaptivePlayout &&
+        Platform.environment['PUNK_ADAPTIVE_PLAYOUT'] != '1' &&
+        defaultTargetPlatform == TargetPlatform.windows;
+    await WebRTC.initialize(
+      options: lowLatency ? {'zeroPlayoutDelay': true} : null,
+    );
     return createPeerConnection({
       'iceServers': <Object>[],
       'sdpSemantics': 'unified-plan',
@@ -140,7 +271,7 @@ class DesktopMedia {
     });
   }
 
-  Future<void> _preferH264(RTCRtpTransceiver transceiver) async {
+  Future<void> _preferVideoCodecs(RTCRtpTransceiver transceiver) async {
     // У Windows RTP-трансивер доступен по ID до создания SDP. Порядок
     // кодеков в предложении зрителя задаёт предпочтение для отправителя.
     if (defaultTargetPlatform != TargetPlatform.windows ||
@@ -150,13 +281,25 @@ class DesktopMedia {
     try {
       final capabilities = await getRtpReceiverCapabilities('video');
       final codecs = capabilities.codecs ?? const <RTCRtpCodecCapability>[];
-      bool isH264(RTCRtpCodecCapability codec) =>
-          codec.mimeType.toLowerCase() == 'video/h264';
-      final h264 = codecs.where(isH264).toList();
-      if (h264.isEmpty) return;
-      await transceiver.setCodecPreferences([
+      final requested = switch (preferredVideoCodec?.trim().toLowerCase()) {
+        'hevc' => 'h265',
+        final codec? => codec,
+        null => preferHevc ? 'h265' : 'h264',
+      };
+      Iterable<RTCRtpCodecCapability> matching(String name) => codecs.where(
+        (codec) => codec.mimeType.toLowerCase() == 'video/$name',
+      );
+      final h264 = matching('h264');
+      final preferred = <RTCRtpCodecCapability>{
+        if (requested == 'h264-high') ...h264.where(_h264HighProfile),
+        if (requested != 'h264' && requested != 'h264-high')
+          ...matching(requested),
         ...h264,
-        ...codecs.where((codec) => !isH264(codec)),
+      };
+      if (preferred.isEmpty) return;
+      await transceiver.setCodecPreferences([
+        ...preferred,
+        ...codecs.where((codec) => !preferred.contains(codec)),
       ]);
     } catch (error) {
       debugPrint('Не удалось изменить порядок видеокодеков: $error');
@@ -191,15 +334,24 @@ class DesktopMedia {
     if (encodings == null || encodings.isEmpty) {
       throw StateError('Кодировщик экрана не предоставил настройки потока');
     }
+    const useMacBitrateFloor = bool.fromEnvironment(
+      'PUNK_MACOS_VIDEO_BITRATE_FLOOR',
+      defaultValue: true,
+    );
+    final minimumBitrate =
+        useMacBitrateFloor && defaultTargetPlatform == TargetPlatform.macOS
+        ? 10000000
+        : null;
     // Нативный плагин представляет ряд незаданных параметров нулями
     // Передаём только нужные изменения, чтобы сохранить значения кодировщика
     final limits = RTCRtpParameters(
-      degradationPreference: RTCDegradationPreference.MAINTAIN_FRAMERATE,
+      degradationPreference: RTCDegradationPreference.MAINTAIN_RESOLUTION,
       encodings: [
         for (final encoding in encodings)
           RTCRtpEncoding(
             active: encoding.active,
             priority: encoding.priority,
+            minBitrate: minimumBitrate,
             scaleResolutionDownBy: scale,
             maxFramerate: fps,
             numTemporalLayers: null,
@@ -229,8 +381,17 @@ class DesktopMedia {
   }
 }
 
+final _h264HighProfileId = RegExp(
+  r'(?:^|;)\s*profile-level-id=64[0-9a-f]{4}(?:;|$)',
+  caseSensitive: false,
+);
+
+bool _h264HighProfile(RTCRtpCodecCapability codec) =>
+    _h264HighProfileId.hasMatch(codec.sdpFmtpLine ?? '');
+
 const _tuneProfile = 'stream-profile';
 const _tuneAck = 'stream-profile-ack';
+const _desktopGeometry = 'stream-desktop';
 const _hostStatsRequest = 'host-stats';
 const _hostStatsReply = 'host-stats-reply';
 const _hostStatsReplyLimit = 256;

@@ -116,6 +116,7 @@ class RemoteDesktopView extends StatelessWidget {
                       alignment: AlignmentDirectional.bottomEnd,
                       child: _DiagnosticsOverlay(
                         diagnostics: diagnostics,
+                        controller: controller,
                         backgroundQuality:
                             controller.backgroundQualityRequested,
                         automaticFrameRateLimit:
@@ -194,11 +195,13 @@ class RemoteDesktopView extends StatelessWidget {
 class _DiagnosticsOverlay extends StatelessWidget {
   const _DiagnosticsOverlay({
     required this.diagnostics,
+    required this.controller,
     required this.backgroundQuality,
     required this.automaticFrameRateLimit,
   });
 
   final ValueListenable<StreamDiagnostics?> diagnostics;
+  final DesktopController controller;
   final bool backgroundQuality;
   final int? automaticFrameRateLimit;
 
@@ -214,7 +217,11 @@ class _DiagnosticsOverlay extends StatelessWidget {
         bitrateMbps: bitrate,
         jitterMs: jitter,
         jitterBufferMs: jitterBuffer,
+        averageDecodeMs: decodeTime,
+        decoderImplementation: decoder,
         droppedFrames: droppedFrames,
+        keyFramesDecoded: keyFrames,
+        freezeCount: freezes,
         codec: codec,
         packetLossPercent: loss,
         roundTripMs: roundTrip,
@@ -227,6 +234,16 @@ class _DiagnosticsOverlay extends StatelessWidget {
         if (fps != null) '${fps.toStringAsFixed(0)} FPS',
         if (bitrate != null) '${_decimal(bitrate)} Мбит/с',
         ?codec,
+      ];
+      final desktop = controller.actualDesktopSize;
+      final requested = controller.requestedDesktopSize;
+      final target = controller.targetStreamProfile;
+      final geometry = [
+        if (desktop != null)
+          'Рабочий стол ${desktop.width} × ${desktop.height}',
+        if (requested != null && requested != desktop)
+          'Запрошен стол ${requested.width} × ${requested.height}',
+        if (target != null) 'Цель видео ${target.width} × ${target.height}',
       ];
       final network = [
         ?protocol,
@@ -241,6 +258,12 @@ class _DiagnosticsOverlay extends StatelessWidget {
         if (jitterBuffer != null) 'Буфер ${_decimal(jitterBuffer)} мс',
         if (droppedFrames != null && droppedFrames > 0)
           'Пропущено кадров: $droppedFrames',
+      ];
+      final decode = [
+        if (decodeTime != null) 'Декодирование ${_decimal(decodeTime)} мс/кадр',
+        ?decoder,
+        if (keyFrames != null && keyFrames > 0) 'Ключевых кадров: $keyFrames',
+        if (freezes != null && freezes > 0) 'Пауз: $freezes',
       ];
       final hostVideo = <String>[];
       final hostLink = <String>[];
@@ -277,8 +300,10 @@ class _DiagnosticsOverlay extends StatelessWidget {
         _ => null,
       };
       if (video.isEmpty &&
+          geometry.isEmpty &&
           network.isEmpty &&
           playback.isEmpty &&
+          decode.isEmpty &&
           hostVideo.isEmpty &&
           hostLink.isEmpty &&
           warning == null) {
@@ -306,8 +331,10 @@ class _DiagnosticsOverlay extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   if (video.isNotEmpty) Text(video.join(' · ')),
+                  if (geometry.isNotEmpty) Text(geometry.join(' · ')),
                   if (network.isNotEmpty) Text(network.join(' · ')),
                   if (playback.isNotEmpty) Text(playback.join(' · ')),
+                  if (decode.isNotEmpty) Text(decode.join(' · ')),
                   if (hostVideo.isNotEmpty) Text(hostVideo.join(' · ')),
                   if (hostLink.isNotEmpty) Text(hostLink.join(' · ')),
                   if (warning != null)

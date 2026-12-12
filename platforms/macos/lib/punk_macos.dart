@@ -6,6 +6,40 @@ class MacOsDesktopControls {
 
   static const _channel = MethodChannel('punk_stream_hopper/macos');
   static const _targetEvents = EventChannel('punk_stream_hopper/macos/target');
+  static const _hevcEvents = EventChannel('punk_macos/native_hevc_frames');
+
+  Stream<({Uint8List data, int timestampUs, bool keyFrame})>
+  get nativeHevcFrames => _hevcEvents.receiveBroadcastStream().map(
+    (event) => switch (event) {
+      {
+        'data': final Uint8List data,
+        'timestampUs': final int timestampUs,
+        'keyFrame': final bool keyFrame,
+      } =>
+        (data: data, timestampUs: timestampUs, keyFrame: keyFrame),
+      _ => throw const FormatException('Некорректный кадр VideoToolbox'),
+    },
+  );
+
+  Future<void> startNativeHevcCapture({
+    required String sourceId,
+    required int width,
+    required int height,
+    required int fps,
+    required int bitrate,
+  }) => _channel.invokeMethod<void>('startNativeHevcCapture', {
+    'sourceId': sourceId,
+    'width': width,
+    'height': height,
+    'fps': fps,
+    'bitrate': bitrate,
+  });
+
+  Future<void> requestNativeHevcKeyframe() =>
+      _channel.invokeMethod<void>('requestNativeHevcKeyframe');
+
+  Future<void> stopNativeHevcCapture() =>
+      _channel.invokeMethod<void>('stopNativeHevcCapture');
 
   /// Шифрует состояние доверия ключом из локальной Связки ключей.
   Future<Uint8List> protectTrustState(String scope, Uint8List data) =>
@@ -50,10 +84,16 @@ class MacOsDesktopControls {
     required int width,
     required int height,
     required bool primary,
+    int refreshRate = 60,
   }) async {
     final result = await _channel.invokeMapMethod<String, Object?>(
       'pinInputTarget',
-      {'width': width, 'height': height, 'primary': primary},
+      {
+        'width': width,
+        'height': height,
+        'primary': primary,
+        if (refreshRate != 60) 'refreshRate': refreshRate,
+      },
     );
     if (result case {
       'sourceId': final String id,

@@ -34,7 +34,11 @@ final class _MediaDiagnostics {
         bitrateMbps: null,
         jitterMs: null,
         jitterBufferMs: null,
+        averageDecodeMs: null,
+        decoderImplementation: null,
         droppedFrames: null,
+        keyFramesDecoded: null,
+        freezeCount: null,
         codec: null,
         packetLossPercent: null,
         roundTripMs: null,
@@ -60,6 +64,7 @@ final class _MediaDiagnostics {
     final received = delta('packetsReceived');
     final lost = delta('packetsLost');
     final dropped = delta('framesDropped');
+    final decodeTime = delta('totalDecodeTime');
     final bufferDelay = delta('jitterBufferDelay');
     final emitted = delta('jitterBufferEmittedCount');
     if (frames == 0 && received != null && received > 0) {
@@ -86,9 +91,18 @@ final class _MediaDiagnostics {
       jitterBufferMs: bufferDelay != null && emitted != null && emitted > 0
           ? bufferDelay * 1000 / emitted
           : null,
+      averageDecodeMs: decodeTime != null && frames != null && frames > 0
+          ? decodeTime * 1000 / frames
+          : null,
+      decoderImplementation: _codecImplementation(
+        values['decoderImplementation'],
+      ),
       droppedFrames: dropped?.round(),
+      keyFramesDecoded: delta('keyFramesDecoded')?.round(),
+      freezeCount: delta('freezeCount')?.round(),
       codec: switch (mimeType) {
         'video/H264' => 'H.264',
+        'video/H265' => 'HEVC',
         final String name when name.startsWith('video/') => name.substring(6),
         _ => null,
       },
@@ -159,7 +173,7 @@ final class _HostMediaDiagnostics {
       qualityLimitationReason: _qualityLimitation(
         outbound?.values['qualityLimitationReason'],
       ),
-      encoderImplementation: _encoderName(
+      encoderImplementation: _codecImplementation(
         outbound?.values['encoderImplementation'],
       ),
       powerEfficientEncoder: _statsBool(
@@ -237,7 +251,7 @@ String? _qualityLimitation(Object? value) => switch (value) {
   _ => null,
 };
 
-String? _encoderName(Object? value) {
+String? _codecImplementation(Object? value) {
   if (value is! String) return null;
   final printable = value.replaceAll(RegExp(r'[^ -~]'), '').trim();
   if (printable.isEmpty) return null;

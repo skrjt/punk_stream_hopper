@@ -43,7 +43,7 @@ final class DesktopSessionController extends DesktopController {
   bool _showStreamDiagnostics = true;
   bool _closed = false;
   bool _viewerActive = true;
-  bool _reduceQualityWhenUnfocused = true;
+  bool _reduceQualityWhenUnfocused = false;
   Timer? _backgroundDelay;
   MediaDesktopClientSession? _backgroundClient;
   int? _appliedAutomaticLimit;
@@ -120,6 +120,27 @@ final class DesktopSessionController extends DesktopController {
 
   @override
   StreamProfile? get requestedStreamProfile => _requestedStreamProfile;
+
+  @override
+  StreamDesktopSize? get requestedDesktopSize => switch (_client) {
+    MediaDesktopClientSession(:final requestedDesktopSize) =>
+      requestedDesktopSize,
+    _ => null,
+  };
+
+  @override
+  StreamDesktopSize? get actualDesktopSize => switch (_client) {
+    MediaDesktopClientSession(:final actualDesktopSize) => actualDesktopSize,
+    _ => null,
+  };
+
+  @override
+  StreamProfile? get targetStreamProfile => switch (_client) {
+    final MediaDesktopClientSession client => client.encodingProfile(
+      _requestedStreamProfile,
+    ),
+    _ => _requestedStreamProfile,
+  };
 
   @override
   void setShowStreamDiagnostics(bool visible) {
@@ -292,6 +313,7 @@ final class DesktopSessionController extends DesktopController {
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -304,6 +326,7 @@ final class DesktopSessionController extends DesktopController {
         return platform.connect(
           parsed,
           profile: profile,
+          desktopSize: desktopSize,
           displayMode: displayMode,
           tcpOnly: tcpOnly,
           lanOnly: lanOnly,
@@ -313,6 +336,7 @@ final class DesktopSessionController extends DesktopController {
       return platform.connectInvited(
         parsed,
         profile: profile,
+        desktopSize: desktopSize,
         displayMode: displayMode,
         tcpOnly: tcpOnly,
         lanOnly: lanOnly,
@@ -340,6 +364,7 @@ final class DesktopSessionController extends DesktopController {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    StreamDesktopSize? desktopSize,
     StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -352,6 +377,7 @@ final class DesktopSessionController extends DesktopController {
     return platform.connectDiscovered(
       address,
       profile: profile,
+      desktopSize: desktopSize,
       displayMode: displayMode,
       tcpOnly: tcpOnly,
       lanOnly: lanOnly,
