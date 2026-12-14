@@ -1,25 +1,29 @@
 import 'dart:async';
 import 'dart:ui' show KeyData, KeyEventType;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:punk_stream_hopper/workspace/desktop_controller.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:punk_stream_hopper/desktop/desktop_controller.dart';
+import 'package:punk_stream_hopper/l10n/generated/app_localizations.dart';
+import 'package:punk_stream_hopper/platform/windows_desktop_controls.dart';
 import 'package:punk_stream_hopper/workspace/desktop_page.dart';
 import 'package:punk_stream_hopper/workspace/punk_stream_app.dart';
 import 'package:stream_core/stream_core.dart';
 
 class _DesktopFake extends DesktopController {
   @override
-  final String localName = 'Мой ПК';
+  Future<ViewerMonitor?> Function()? readMonitor;
+
+  @override
+  final String localName = 'My computer';
 
   @override
   String? hostInvitation;
 
   @override
-  List<({String name, String address})> devices = [];
+  List<DiscoveredPeer> devices = [];
   @override
   bool isConnecting = false;
   @override
@@ -27,11 +31,11 @@ class _DesktopFake extends DesktopController {
   @override
   bool isFullscreen = false;
   @override
-  String? statusMessage;
+  DesktopStatus? statusMessage;
   @override
   double? remoteAspectRatio = 2;
   @override
-  ({String name, String code})? pairingRequest;
+  PairingRequest? pairingRequest;
 
   final connections = <String>[];
   final discoveredConnections = <String>[];
@@ -49,8 +53,8 @@ class _DesktopFake extends DesktopController {
   final fullscreen = <bool>[];
   int releases = 0;
   Completer<void>? connectionGate;
-  String? connectionError;
-  String? hostingError;
+  DesktopStatus? connectionError;
+  DesktopStatus? hostingError;
   bool invitationNeedsConfirmation = false;
 
   @override
@@ -81,16 +85,14 @@ class _DesktopFake extends DesktopController {
     connectionDesktopSizes.add(desktopSize);
     connectionDisplayModes.add(displayMode);
     connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
-    if (invitationNeedsConfirmation &&
-        (confirm == null || !await _confirmConnection(confirm))) {
+    if (invitationNeedsConfirmation && (confirm == null || !await _confirmConnection(confirm))) {
       return;
     }
     await _finishConnection();
   }
 
   @override
-  bool isTrustedDiscovered(String address) =>
-      trustedAddresses.contains(address);
+  bool isTrustedDiscovered(String address) => trustedAddresses.contains(address);
 
   @override
   Future<void> connectDiscovered(
@@ -113,13 +115,11 @@ class _DesktopFake extends DesktopController {
     await _finishConnection();
   }
 
-  Future<bool> _confirmConnection(
-    Future<bool> Function(String code) confirm,
-  ) async {
+  Future<bool> _confirmConnection(Future<bool> Function(String code) confirm) async {
     final approved = await confirm('492108');
     viewerDecisions.add(approved);
     if (!approved) {
-      statusMessage = 'Сопряжение отменено';
+      statusMessage = const DesktopStatus(DesktopEvent.connectFailed);
       notifyListeners();
     }
     return approved;
@@ -135,7 +135,7 @@ class _DesktopFake extends DesktopController {
     notifyListeners();
   }
 
-  void updatePairingRequest(({String name, String code})? request) {
+  void updatePairingRequest(PairingRequest? request) {
     pairingRequest = request;
     notifyListeners();
   }
@@ -160,15 +160,13 @@ class _DesktopFake extends DesktopController {
   }
 
   @override
-  Widget buildSurface() =>
-      const ColoredBox(key: ValueKey('testRemoteSurface'), color: Colors.blue);
+  Widget buildSurface() => const ColoredBox(key: ValueKey('testRemoteSurface'), color: Colors.blue);
 
   @override
   void pointerMove(double x, double y) => moves.add((x, y));
 
   @override
-  void pointerButton(int button, bool pressed, double x, double y) =>
-      buttons.add((button, pressed, x, y));
+  void pointerButton(int button, bool pressed, double x, double y) => buttons.add((button, pressed, x, y));
 
   @override
   void scroll(double dx, double dy) => wheel.add((dx, dy));
@@ -183,42 +181,28 @@ class _DesktopFake extends DesktopController {
 void main() {
   group('$DesktopPage', () {
     late _DesktopFake controller;
-    final invitation = find.byWidgetPredicate(
-      (widget) =>
-          widget is TextField &&
-          widget.decoration?.labelText == 'Код подключения',
-    );
-    final connect = find.widgetWithText(FilledButton, 'Подключиться');
+    final invitation = find.byWidgetPredicate((widget) => widget is TextField && widget.decoration?.labelText == 'Connection code');
+    final connect = find.widgetWithText(FilledButton, 'Connect');
     final surface = find.byKey(const ValueKey('testRemoteSurface'));
 
     setUp(() {
       controller = _DesktopFake();
     });
 
-    Future<void> showWorkspace(
-      WidgetTester tester, {
-      Size size = const Size(1200, 800),
-    }) async {
+    Future<void> showWorkspace(WidgetTester tester, {Size size = const Size(1200, 800)}) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(PunkStreamApp(controller: controller));
+      await tester.pumpWidget(PunkStreamApp(controller: controller, initialLanguage: 'en'));
       addTearDown(controller.dispose);
     }
 
     Future<void> openPairing(WidgetTester tester) async {
-      await tester.tap(find.text('Добавить ПК'));
+      await tester.tap(find.text('Add computer'));
       await tester.pumpAndSettle();
     }
 
-    Future<void> selectSetting(
-      WidgetTester tester,
-      String label,
-      String option,
-    ) async {
-      final field = find.byWidgetPredicate(
-        (widget) =>
-            widget is InputDecorator && widget.decoration.labelText == label,
-      );
+    Future<void> selectSetting(WidgetTester tester, String label, String option) async {
+      final field = find.byWidgetPredicate((widget) => widget is InputDecorator && widget.decoration.labelText == label);
       await tester.ensureVisible(field);
       await tester.tap(field);
       await tester.pumpAndSettle();
@@ -226,68 +210,81 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets(
-      'Добавление ПК открывает диалог, который можно отменить и открыть повторно',
-      (tester) async {
-        await showWorkspace(tester);
-        expect(invitation, findsNothing);
+    testWidgets('Changing language relabels an existing error and restores system selection', (tester) async {
+      addTearDown(controller.dispose);
+      final choices = <String?>[];
+      controller.statusMessage = const DesktopStatus(DesktopEvent.connectFailed);
+      await tester.pumpWidget(PunkStreamApp(controller: controller, initialLanguage: 'en', onLanguageChanged: choices.add));
+      expect(find.text('Could not connect'), findsOneWidget);
+      final russian = lookupAppLocalizations(const Locale('ru'));
+      await tester.tap(find.byTooltip('Language'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(russian.languageName));
+      await tester.pumpAndSettle();
+      expect(find.text(russian.devices), findsOneWidget);
+      expect(find.text(russian.connectFailed), findsOneWidget);
+      expect(find.text('Could not connect'), findsNothing);
+      await tester.tap(find.byTooltip(russian.language));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(russian.systemLanguage));
+      await tester.pumpAndSettle();
+      expect(choices, ['ru', null]);
+      expect(find.text('Devices'), findsOneWidget);
+    });
 
-        await openPairing(tester);
-        expect(find.text('Сопряжение с ПК'), findsOneWidget);
-        await tester.enterText(invitation, 'punk://unsent');
-        await tester.tap(find.text('Отмена'));
-        await tester.pumpAndSettle();
-        expect(invitation, findsNothing);
-        expect(controller.connections, isEmpty);
+    testWidgets('Add computer can be cancelled and reopened', (tester) async {
+      await showWorkspace(tester);
+      expect(invitation, findsNothing);
 
-        await openPairing(tester);
-        expect(find.text('punk://unsent'), findsNothing);
-        expect(invitation, findsOneWidget);
-      },
-    );
+      await openPairing(tester);
+      expect(find.text('Pair with a computer'), findsOneWidget);
+      await tester.enterText(invitation, 'punk://unsent');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(invitation, findsNothing);
+      expect(controller.connections, isEmpty);
 
-    testWidgets('Включение приёма оставляет приглашение доступным по запросу', (
-      tester,
-    ) async {
+      await openPairing(tester);
+      expect(find.text('punk://unsent'), findsNothing);
+      expect(invitation, findsOneWidget);
+    });
+
+    testWidgets('Enabling hosting makes an invitation available on demand', (tester) async {
       await showWorkspace(tester);
 
-      await tester.tap(find.text('Включить приём'));
+      await tester.tap(find.text('Start hosting'));
       await tester.pumpAndSettle();
-      expect(find.text('Приглашение для подключения'), findsNothing);
+      expect(find.text('Connection invitation'), findsNothing);
       expect(find.text('punk://local-invitation'), findsNothing);
-      await tester.tap(find.text('Показать приглашение'));
+      await tester.tap(find.text('Show invitation'));
       await tester.pumpAndSettle();
-      expect(find.text('Приглашение для подключения'), findsOneWidget);
+      expect(find.text('Connection invitation'), findsOneWidget);
       expect(find.text('punk://local-invitation'), findsOneWidget);
-      await tester.tap(find.text('Готово'));
+      await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
 
       expect(find.text('punk://local-invitation'), findsNothing);
-      await tester.tap(find.text('Показать приглашение'));
+      await tester.tap(find.text('Show invitation'));
       await tester.pumpAndSettle();
 
       expect(find.text('punk://local-invitation'), findsOneWidget);
     });
 
-    testWidgets('Остановка приёма в просмотре сохраняет исходящий сеанс', (
-      tester,
-    ) async {
+    testWidgets('Stopping hosting while viewing preserves the outgoing session', (tester) async {
       controller.isConnected = true;
       controller.hostInvitation = 'punk://local-invitation';
       await showWorkspace(tester);
-      expect(find.byTooltip('Удалить виртуальный дисплей'), findsNothing);
+      expect(find.byTooltip('Remove virtual display'), findsNothing);
 
-      await tester.tap(find.text('Остановить приём'));
+      await tester.tap(find.text('Stop hosting'));
       await tester.pumpAndSettle();
 
       expect(controller.hostInvitation, isNull);
       expect(surface, findsOneWidget);
-      expect(find.text('Остановить приём'), findsNothing);
+      expect(find.text('Stop hosting'), findsNothing);
     });
 
-    testWidgets('Показывает сеанс только после завершения подключения', (
-      tester,
-    ) async {
+    testWidgets('Waits for connection completion before showing a session', (tester) async {
       controller.connectionGate = Completer<void>();
       await showWorkspace(tester);
       await openPairing(tester);
@@ -299,7 +296,7 @@ void main() {
 
       expect(controller.connections, ['punk://remote-invitation']);
       expect(controller.connectionProfiles, [null]);
-      expect(find.text('Подключение…'), findsOneWidget);
+      expect(find.text('Connecting…'), findsOneWidget);
       expect(surface, findsNothing);
 
       controller.connectionGate!.complete();
@@ -307,20 +304,18 @@ void main() {
 
       expect(surface, findsOneWidget);
       expect(invitation, findsNothing);
-      expect(find.text('Добавить ПК'), findsNothing);
+      expect(find.text('Add computer'), findsNothing);
     });
 
-    testWidgets('Приглашение тоже ждёт подтверждения кода зрителем', (
-      tester,
-    ) async {
+    testWidgets('Invitation pairing also waits for viewer confirmation', (tester) async {
       controller.invitationNeedsConfirmation = true;
       controller.connectionGate = Completer<void>();
       await showWorkspace(tester);
       await openPairing(tester);
-      await selectSetting(tester, 'Дисплей хоста', 'Основной дисплей');
+      await selectSetting(tester, 'Host display', 'Primary display');
       await tester.enterText(invitation, 'punk://remote-invitation');
       await tester.pump();
-      final localRoute = find.text('Только локальный маршрут');
+      final localRoute = find.text('Local network only');
       await tester.ensureVisible(localRoute);
       await tester.tap(localRoute);
 
@@ -329,18 +324,16 @@ void main() {
 
       expect(controller.connections, ['punk://remote-invitation']);
       expect(controller.connectionDisplayModes, [StreamDisplayMode.primary]);
-      expect(controller.connectionTransports, [
-        (tcpOnly: false, lanOnly: true),
-      ]);
+      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: true)]);
       expect(find.text('492108', findRichText: true), findsOneWidget);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsNothing);
 
-      await tester.tap(find.text('Подтвердить'));
+      await tester.tap(find.text('Confirm'));
       await tester.pump();
 
       expect(controller.viewerDecisions, [true]);
-      expect(find.text('Ожидание подтверждения на другом ПК.'), findsOneWidget);
+      expect(find.text('Waiting for approval on the other computer.'), findsOneWidget);
       expect(surface, findsNothing);
 
       controller.connectionGate!.complete();
@@ -348,118 +341,94 @@ void main() {
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Показывает код зрителю и ждёт его подтверждения', (
-      tester,
-    ) async {
-      controller.devices = [(name: 'Другой ПК', address: '192.168.1.4:44112')];
+    testWidgets('Shows the code and waits for viewer confirmation', (tester) async {
+      controller.devices = [(name: 'Other computer', address: '192.168.1.4:44112')];
       controller.connectionGate = Completer<void>();
       await showWorkspace(tester);
 
-      await tester.tap(find.text('Другой ПК'));
+      await tester.tap(find.text('Other computer'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Сопряжение с ПК'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.text('Другой ПК'),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.text('192.168.1.4:44112'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Pair with a computer'), findsOneWidget);
+      expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('Other computer')), findsOneWidget);
+      expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('192.168.1.4:44112')), findsOneWidget);
       expect(controller.connections, isEmpty);
       expect(controller.discoveredConnections, isEmpty);
       expect(invitation, findsNothing);
 
-      await tester.tap(find.text('Запросить доступ'));
+      await tester.tap(find.text('Request access'));
       await tester.pump();
 
       expect(controller.discoveredConnections, ['192.168.1.4:44112']);
       expect(controller.connectionProfiles, [null]);
       expect(find.text('492108', findRichText: true), findsOneWidget);
-      expect(find.text('Ожидание подтверждения на другом ПК.'), findsNothing);
+      expect(find.text('Waiting for approval on the other computer.'), findsNothing);
       expect(controller.viewerDecisions, isEmpty);
 
-      await tester.tap(find.text('Подтвердить'));
+      await tester.tap(find.text('Confirm'));
       await tester.pump();
 
       expect(controller.viewerDecisions, [true]);
-      expect(find.text('Ожидание подтверждения на другом ПК.'), findsOneWidget);
+      expect(find.text('Waiting for approval on the other computer.'), findsOneWidget);
 
       controller.connectionGate!.complete();
       await tester.pumpAndSettle();
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Зритель может отменить сопряжение после получения кода', (
-      tester,
-    ) async {
-      controller.devices = [(name: 'Другой ПК', address: '192.168.1.4:44112')];
+    testWidgets('Viewer can cancel after receiving the code', (tester) async {
+      controller.devices = [(name: 'Other computer', address: '192.168.1.4:44112')];
       await showWorkspace(tester);
-      await tester.tap(find.text('Другой ПК'));
+      await tester.tap(find.text('Other computer'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Запросить доступ'));
+      await tester.tap(find.text('Request access'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Отмена'));
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 
       expect(controller.viewerDecisions, [false]);
-      expect(find.text('Сопряжение с ПК'), findsNothing);
+      expect(find.text('Pair with a computer'), findsNothing);
       expect(surface, findsNothing);
     });
 
-    testWidgets('Доверенный компьютер открывает сеанс одним нажатием', (
-      tester,
-    ) async {
+    testWidgets('Opens a trusted session with one click', (tester) async {
       const address = '192.168.1.4:44112';
-      controller.devices = [(name: 'Другой ПК', address: address)];
+      controller.devices = [(name: 'Other computer', address: address)];
       controller.trustedAddresses.add(address);
       await showWorkspace(tester);
 
-      await tester.tap(find.text('Другой ПК'));
+      await tester.tap(find.text('Other computer'));
       await tester.pumpAndSettle();
 
       expect(controller.discoveredConnections, [address]);
       expect(controller.connectionProfiles, [null]);
       expect(controller.connectionDisplayModes, [null]);
-      expect(controller.connectionTransports, [
-        (tcpOnly: false, lanOnly: false),
-      ]);
+      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: false)]);
       expect(controller.viewerDecisions, isEmpty);
-      expect(find.text('Сопряжение с ПК'), findsNothing);
+      expect(find.text('Pair with a computer'), findsNothing);
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Доверенный ПК принимает выбор дисплея и TCP', (tester) async {
+    testWidgets('Trusted computers accept display and TCP settings', (tester) async {
       const address = '192.168.1.4:44112';
-      controller.devices = [(name: 'Другой ПК', address: address)];
+      controller.devices = [(name: 'Other computer', address: address)];
       controller.trustedAddresses.add(address);
       await showWorkspace(tester);
 
-      await tester.tap(find.byTooltip('Параметры подключения к Другой ПК'));
+      await tester.tap(find.byTooltip('Connection settings for Other computer'));
       await tester.pumpAndSettle();
       expect(controller.discoveredConnections, isEmpty);
-      expect(find.text('Подключение к ПК'), findsOneWidget);
+      expect(find.text('Connect to a computer'), findsOneWidget);
       expect(
         find.text(
-          'Windows-хост передаёт основной экран. Отдельный виртуальный '
-          'дисплей доступен на macOS.',
+          'Windows and Linux share the primary screen. A separate virtual '
+          'display is available on macOS.',
         ),
         findsOneWidget,
       );
-      await selectSetting(
-        tester,
-        'Дисплей хоста',
-        'Отдельный виртуальный дисплей',
-      );
-      final localRoute = find.text('Только локальный маршрут');
+      await selectSetting(tester, 'Host display', 'Separate virtual display');
+      final localRoute = find.text('Local network only');
       await tester.ensureVisible(localRoute);
       await tester.tap(localRoute);
       await tester.tap(connect);
@@ -467,31 +436,28 @@ void main() {
 
       expect(controller.discoveredConnections, [address]);
       expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
-      expect(controller.connectionTransports, [
-        (tcpOnly: false, lanOnly: true),
-      ]);
+      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: true)]);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Ошибка доверенного подключения видна в хабе', (tester) async {
+    testWidgets('Shows trusted connection failures in the workspace', (tester) async {
       const address = '192.168.1.4:44112';
-      controller.devices = [(name: 'Другой ПК', address: address)];
+      controller.devices = [(name: 'Other computer', address: address)];
       controller.trustedAddresses.add(address);
-      controller.connectionError = 'Компьютер недоступен';
+      controller.connectionError = const DesktopStatus(DesktopEvent.connectFailed);
       await showWorkspace(tester);
 
-      await tester.tap(find.text('Другой ПК'));
+      await tester.tap(find.text('Other computer'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Компьютер недоступен'), findsOneWidget);
-      expect(find.text('Сопряжение с ПК'), findsNothing);
+      expect(find.text('Could not connect'), findsOneWidget);
+      expect(find.text('Pair with a computer'), findsNothing);
       expect(surface, findsNothing);
     });
 
-    testWidgets('Windows запрашивает режим монитора окна', (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    testWidgets('Windows queries the monitor containing the window', (tester) async {
+      controller.readMonitor = const WindowsDesktopControls().viewerDisplay;
       final messenger = tester.binding.defaultBinaryMessenger;
       const channel = MethodChannel('punk_stream_hopper/windows');
       messenger.setMockMethodCallHandler(channel, (call) async {
@@ -503,46 +469,32 @@ void main() {
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
-      await selectSetting(
-        tester,
-        'Дисплей хоста',
-        'Отдельный виртуальный дисплей',
-      );
-      await selectSetting(
-        tester,
-        'Частота кадров',
-        'По частоте монитора (120 FPS)',
-      );
+      await selectSetting(tester, 'Host display', 'Separate virtual display');
+      await selectSetting(tester, 'Frame rate', 'Match monitor refresh rate (120 FPS)');
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
-      expect(controller.connectionProfiles, [
-        (width: 5120, height: 1440, fps: 120),
-      ]);
+      expect(controller.connectionProfiles, [(width: 5120, height: 1440, fps: 120)]);
       expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
     });
 
-    testWidgets('Приглашение передаёт разрешение и FPS', (tester) async {
+    testWidgets('Sends resolution and FPS with an invitation', (tester) async {
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
 
-      await selectSetting(tester, 'Разрешение', '1440p');
-      await selectSetting(tester, 'Частота кадров', '30 FPS');
+      await selectSetting(tester, 'Resolution', '1440p');
+      await selectSetting(tester, 'Frame rate', '30 FPS');
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
-      expect(controller.connectionProfiles, [
-        (width: 2560, height: 1440, fps: 30),
-      ]);
-      expect(controller.connectionTransports, [
-        (tcpOnly: false, lanOnly: false),
-      ]);
+      expect(controller.connectionProfiles, [(width: 2560, height: 1440, fps: 30)]);
+      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: false)]);
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Снимает размер монитора в момент подключения', (tester) async {
+    testWidgets('Reads monitor dimensions when connecting', (tester) async {
       tester.view.display.size = const Size(2560, 1440);
       addTearDown(tester.view.display.resetSize);
       await showWorkspace(tester);
@@ -557,19 +509,13 @@ void main() {
       expect(controller.connectionProfiles, [null]);
     });
 
-    testWidgets('Свои размеры рабочего стола и видео передаются отдельно', (
-      tester,
-    ) async {
+    testWidgets('Sends independent custom desktop and video sizes', (tester) async {
       tester.view.display.size = const Size(5120, 1440);
       addTearDown(tester.view.display.resetSize);
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
-      await selectSetting(
-        tester,
-        'Разрешение рабочего стола',
-        'Своё разрешение',
-      );
+      await selectSetting(tester, 'Desktop resolution', 'Custom resolution');
       final desktopWidth = find.byKey(const ValueKey('desktopResolutionWidth'));
       await tester.ensureVisible(desktopWidth);
       await tester.enterText(desktopWidth, '5001');
@@ -578,35 +524,31 @@ void main() {
 
       await tester.enterText(desktopWidth, '5000');
       await tester.pump();
-      await selectSetting(tester, 'Разрешение', '2560 × 720');
-      await selectSetting(tester, 'Частота кадров', '60 FPS');
+      await selectSetting(tester, 'Resolution', '2560 × 720');
+      await selectSetting(tester, 'Frame rate', '60 FPS');
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.connectionDesktopSizes, [(width: 5000, height: 1440)]);
-      expect(controller.connectionProfiles, [
-        (width: 2560, height: 720, fps: 60),
-      ]);
+      expect(controller.connectionProfiles, [(width: 2560, height: 720, fps: 60)]);
     });
 
-    testWidgets('Хост вводит код для одобрения запроса поверх просмотра', (
-      tester,
-    ) async {
+    testWidgets('Host enters a code to approve requests while viewing', (tester) async {
       controller.isConnected = true;
       controller.hostInvitation = 'punk://local-invitation';
       await showWorkspace(tester);
-      controller.updatePairingRequest((name: 'Гостевой ПК', code: '724150'));
+      controller.updatePairingRequest((name: 'Guest computer', code: '724150'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Запрос на подключение'), findsOneWidget);
+      expect(find.text('Connection request'), findsOneWidget);
       expect(find.text('724150', findRichText: true), findsNothing);
-      final codeField = find.widgetWithText(TextField, 'Код сопряжения');
-      final approve = find.widgetWithText(FilledButton, 'Разрешить');
+      final codeField = find.widgetWithText(TextField, 'Pairing code');
+      final approve = find.widgetWithText(FilledButton, 'Allow');
       expect(tester.widget<FilledButton>(approve).onPressed, isNull);
 
       await tester.enterText(codeField, '111111');
       await tester.pumpAndSettle();
-      expect(find.text('Код не совпадает'), findsOneWidget);
+      expect(find.text('The code does not match'), findsOneWidget);
       expect(tester.widget<FilledButton>(approve).onPressed, isNull);
       expect(controller.pairingDecisions, isEmpty);
 
@@ -616,25 +558,25 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(controller.pairingDecisions, [true]);
-      expect(find.text('Запрос на подключение'), findsNothing);
+      expect(find.text('Connection request'), findsNothing);
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Не одобряет истёкший запрос на подключение', (tester) async {
+    testWidgets('Rejects expired requests', (tester) async {
       await showWorkspace(tester);
-      controller.updatePairingRequest((name: 'Гостевой ПК', code: '724150'));
+      controller.updatePairingRequest((name: 'Guest computer', code: '724150'));
       await tester.pumpAndSettle();
-      expect(find.text('Запрос на подключение'), findsOneWidget);
+      expect(find.text('Connection request'), findsOneWidget);
 
       controller.updatePairingRequest(null);
       await tester.pumpAndSettle();
 
       expect(controller.pairingDecisions, isEmpty);
-      expect(find.text('Запрос на подключение'), findsNothing);
+      expect(find.text('Connection request'), findsNothing);
     });
 
-    testWidgets('Сохраняет сообщение при отказе в подключении', (tester) async {
-      controller.connectionError = 'Срок приглашения истёк';
+    testWidgets('Preserves the reason for a rejected connection', (tester) async {
+      controller.connectionError = const DesktopStatus(DesktopEvent.connectFailed, error: FormatException());
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://expired');
@@ -644,18 +586,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.text('Срок приглашения истёк'),
-        ),
+        find.descendant(of: find.byType(AlertDialog), matching: find.text('Check the complete PSH invitation and local IPv4 address.')),
         findsOneWidget,
       );
       expect(surface, findsNothing);
     });
 
-    testWidgets('Сохраняет ввод приглашения при переходе к узкому окну', (
-      tester,
-    ) async {
+    testWidgets('Keeps invitation input when the window narrows', (tester) async {
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
@@ -667,99 +604,87 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Включает и выключает приём одним переключателем', (
-      tester,
-    ) async {
+    testWidgets('A single switch controls hosting', (tester) async {
       await showWorkspace(tester);
       final toggle = find.byType(SwitchListTile);
 
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-      expect(find.text('Дисплей хоста'), findsNothing);
-      expect(find.text('Источник захвата'), findsNothing);
-      expect(find.text('Разрешение'), findsNothing);
-      expect(find.text('Частота кадров'), findsNothing);
-      await tester.tap(find.text('Включить приём'));
+      expect(find.text('Host display'), findsNothing);
+      expect(find.text('Capture source'), findsNothing);
+      expect(find.text('Resolution'), findsNothing);
+      expect(find.text('Frame rate'), findsNothing);
+      await tester.tap(find.text('Start hosting'));
       await tester.pumpAndSettle();
 
       expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
-      expect(find.text('Показать приглашение'), findsOneWidget);
+      expect(find.text('Show invitation'), findsOneWidget);
       expect(find.text('punk://local-invitation'), findsNothing);
-      await tester.tap(find.text('Остановить приём'));
+      await tester.tap(find.text('Stop hosting'));
       await tester.pumpAndSettle();
 
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       expect(controller.hostInvitation, isNull);
     });
 
-    testWidgets('Показывает ошибку приёма, даже если хаб прокручен', (
-      tester,
-    ) async {
-      const message = 'Разрешите управление в разделе «Универсальный доступ».';
-      controller.hostingError = message;
+    testWidgets('Shows hosting errors even when scrolled', (tester) async {
+      const message = 'Allow PSH under Accessibility and enable hosting again.';
+      controller.hostingError = DesktopStatus(
+        DesktopEvent.startFailed,
+        error: PlatformException(code: 'macos_host_accessibility_permission'),
+      );
       await showWorkspace(tester, size: const Size(800, 600));
-      final start = find.text('Включить приём');
+      final start = find.text('Start hosting');
       await tester.ensureVisible(start);
       await tester.tap(start);
       await tester.pumpAndSettle();
 
       final dialog = find.byType(AlertDialog);
-      expect(
-        find.descendant(of: dialog, matching: find.text(message)),
-        findsOneWidget,
-      );
+      expect(find.descendant(of: dialog, matching: find.text(message)), findsOneWidget);
       expect(controller.hostInvitation, isNull);
-      await tester.tap(find.widgetWithText(TextButton, 'Закрыть'));
+      await tester.tap(find.widgetWithText(TextButton, 'Close'));
       await tester.pumpAndSettle();
 
       expect(dialog, findsNothing);
     });
 
-    testWidgets('Копирует приглашение хоста', (tester) async {
+    testWidgets('Copies the host invitation', (tester) async {
       controller.hostInvitation = 'punk://local-invitation';
       String? clipboardText;
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'Clipboard.setData') {
-          clipboardText =
-              (call.arguments as Map<Object?, Object?>)['text'] as String?;
+          clipboardText = (call.arguments as Map<Object?, Object?>)['text'] as String?;
         }
         return null;
       });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-      );
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
       await showWorkspace(tester);
 
-      await tester.tap(find.text('Показать приглашение'));
+      await tester.tap(find.text('Show invitation'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Скопировать приглашение'));
+      await tester.tap(find.text('Copy invitation'));
       await tester.pumpAndSettle();
 
       expect(clipboardText, 'punk://local-invitation');
-      expect(find.text('Приглашение скопировано'), findsOneWidget);
+      expect(find.text('Invitation copied'), findsOneWidget);
     });
 
-    testWidgets('Закрывает поверхность после завершения сеанса', (
-      tester,
-    ) async {
+    testWidgets('Closes the surface when the session ends', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
 
-      await tester.tap(find.byTooltip('Завершить сеанс'));
+      await tester.tap(find.byTooltip('End session'));
       await tester.pumpAndSettle();
 
       expect(surface, findsNothing);
-      expect(find.text('Добавить ПК'), findsOneWidget);
+      expect(find.text('Add computer'), findsOneWidget);
     });
 
-    testWidgets('Выходит из полноэкранного режима по Esc с панели сеанса', (
-      tester,
-    ) async {
+    testWidgets('Leaves full screen with Escape from the toolbar', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
 
-      await tester.tap(find.byTooltip('На весь экран'));
+      await tester.tap(find.byTooltip('Full screen'));
       await tester.pumpAndSettle();
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
@@ -768,78 +693,58 @@ void main() {
       expect(controller.keys, isEmpty);
     });
 
-    testWidgets(
-      'Пересчитывает координаты указателя внутри фактического изображения',
-      (tester) async {
-        controller.isConnected = true;
-        controller.remoteAspectRatio = 3;
-        await showWorkspace(tester);
-        final content = tester.getRect(surface);
-        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-        await mouse.addPointer(
-          location: content.topCenter - const Offset(0, 6),
-        );
+    testWidgets('Maps pointer coordinates inside the actual picture', (tester) async {
+      controller.isConnected = true;
+      controller.remoteAspectRatio = 3;
+      await showWorkspace(tester);
+      final content = tester.getRect(surface);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: content.topCenter - const Offset(0, 6));
 
-        await mouse.moveTo(content.topCenter - const Offset(0, 3));
-        await tester.pump();
-        expect(controller.moves, isEmpty);
+      await mouse.moveTo(content.topCenter - const Offset(0, 3));
+      await tester.pump();
+      expect(controller.moves, isEmpty);
 
-        await mouse.moveTo(
-          content.topLeft + Offset(content.width / 4, content.height / 2),
-        );
-        await tester.pump();
+      await mouse.moveTo(content.topLeft + Offset(content.width / 4, content.height / 2));
+      await tester.pump();
 
-        expect(controller.moves.single.$1, closeTo(0.25, 0.0001));
-        expect(controller.moves.single.$2, closeTo(0.5, 0.0001));
-        await mouse.removePointer();
-      },
-    );
+      expect(controller.moves.single.$1, closeTo(0.25, 0.0001));
+      expect(controller.moves.single.$2, closeTo(0.5, 0.0001));
+      await mouse.removePointer();
+    });
 
-    testWidgets(
-      'Отпускает кнопку мыши при выходе перетаскивания за границу изображения',
-      (tester) async {
-        controller.isConnected = true;
-        controller.remoteAspectRatio = 3;
-        await showWorkspace(tester);
-        final content = tester.getRect(surface);
-        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-        await mouse.addPointer(location: content.center);
+    testWidgets('Releases the mouse when dragging outside the picture', (tester) async {
+      controller.isConnected = true;
+      controller.remoteAspectRatio = 3;
+      await showWorkspace(tester);
+      final content = tester.getRect(surface);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: content.center);
 
-        await mouse.down(content.center);
-        await mouse.moveTo(content.topCenter - const Offset(0, 8));
-        await mouse.up();
-        await tester.pump();
+      await mouse.down(content.center);
+      await mouse.moveTo(content.topCenter - const Offset(0, 8));
+      await mouse.up();
+      await tester.pump();
 
-        expect(controller.buttons, [(1, true, 0.5, 0.5), (1, false, 0.5, 0.5)]);
-        await mouse.removePointer();
-      },
-    );
+      expect(controller.buttons, [(1, true, 0.5, 0.5), (1, false, 0.5, 0.5)]);
+      await mouse.removePointer();
+    });
 
-    testWidgets('Передаёт прокрутку только над кадром', (tester) async {
+    testWidgets('Only forwards scrolling over the frame', (tester) async {
       controller.isConnected = true;
       controller.remoteAspectRatio = 3;
       await showWorkspace(tester);
       final content = tester.getRect(surface);
 
       await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: content.topCenter - const Offset(0, 6),
-          scrollDelta: const Offset(0, 16),
-        ),
+        PointerScrollEvent(position: content.topCenter - const Offset(0, 6), scrollDelta: const Offset(0, 16)),
       );
-      await tester.sendEventToBinding(
-        PointerScrollEvent(
-          position: content.center,
-          scrollDelta: const Offset(10, -5),
-        ),
-      );
+      await tester.sendEventToBinding(PointerScrollEvent(position: content.center, scrollDelta: const Offset(10, -5)));
 
       expect(controller.wheel, [(10.0, -5.0)]);
     });
 
-    testWidgets('Передаёт физические клавиши после фокусировки кадра', (
-      tester,
-    ) async {
+    testWidgets('Sends physical keys after focusing the frame', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
@@ -847,20 +752,12 @@ void main() {
 
       await tester.tap(surface);
       await tester.pump();
-      await tester.sendKeyEvent(
-        LogicalKeyboardKey.keyA,
-        physicalKey: PhysicalKeyboardKey.keyQ,
-      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA, physicalKey: PhysicalKeyboardKey.keyQ);
 
-      expect(controller.keys, [
-        (PhysicalKeyboardKey.keyQ.usbHidUsage, true),
-        (PhysicalKeyboardKey.keyQ.usbHidUsage, false),
-      ]);
+      expect(controller.keys, [(PhysicalKeyboardKey.keyQ.usbHidUsage, true), (PhysicalKeyboardKey.keyQ.usbHidUsage, false)]);
     });
 
-    testWidgets('Освобождает захваченный ввод при потере фокуса кадра', (
-      tester,
-    ) async {
+    testWidgets('Releases captured input when the frame loses focus', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
       await tester.tap(surface);
@@ -875,29 +772,24 @@ void main() {
       expect(controller.keys, [(PhysicalKeyboardKey.keyA.usbHidUsage, true)]);
     });
 
-    testWidgets(
-      'Возврат указателя после отменённого перетаскивания не начинает новое нажатие',
-      (tester) async {
-        controller.isConnected = true;
-        controller.remoteAspectRatio = 3;
-        await showWorkspace(tester);
-        final content = tester.getRect(surface);
-        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-        await mouse.addPointer(location: content.center);
+    testWidgets('Returning after a cancelled drag never starts a new press', (tester) async {
+      controller.isConnected = true;
+      controller.remoteAspectRatio = 3;
+      await showWorkspace(tester);
+      final content = tester.getRect(surface);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: content.center);
 
-        await mouse.down(content.center);
-        await mouse.moveTo(content.topCenter - const Offset(0, 8));
-        await mouse.moveTo(content.center);
-        await mouse.up();
+      await mouse.down(content.center);
+      await mouse.moveTo(content.topCenter - const Offset(0, 8));
+      await mouse.moveTo(content.center);
+      await mouse.up();
 
-        expect(controller.buttons, [(1, true, 0.5, 0.5), (1, false, 0.5, 0.5)]);
-        await mouse.removePointer();
-      },
-    );
+      expect(controller.buttons, [(1, true, 0.5, 0.5), (1, false, 0.5, 0.5)]);
+      await mouse.removePointer();
+    });
 
-    testWidgets('Сочетание Ctrl+Shift+F12 освобождает клавиатуру', (
-      tester,
-    ) async {
+    testWidgets('Ctrl+Shift+F12 releases the keyboard', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
       await tester.tap(surface);
@@ -912,74 +804,51 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
 
       expect(controller.releases, 1);
-      expect(controller.keys, [
-        (PhysicalKeyboardKey.controlLeft.usbHidUsage, true),
-        (PhysicalKeyboardKey.shiftLeft.usbHidUsage, true),
-      ]);
+      expect(controller.keys, [(PhysicalKeyboardKey.controlLeft.usbHidUsage, true), (PhysicalKeyboardKey.shiftLeft.usbHidUsage, true)]);
     });
 
-    testWidgets(
-      'Потеря активности окна освобождает клавишу и блокирует дальнейший ввод',
-      (tester) async {
-        controller.isConnected = true;
-        await showWorkspace(tester);
-        await tester.tap(surface);
-        await tester.pump();
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+    testWidgets('Window deactivation releases keys and blocks further input', (tester) async {
+      controller.isConnected = true;
+      await showWorkspace(tester);
+      await tester.tap(surface);
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
 
-        tester.binding.handleAppLifecycleStateChanged(
-          AppLifecycleState.inactive,
-        );
-        addTearDown(
-          () => tester.binding.handleAppLifecycleStateChanged(
-            AppLifecycleState.resumed,
-          ),
-        );
-        await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
-        await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      addTearDown(() => tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
 
-        expect(controller.releases, 1);
-        expect(controller.keys, [(PhysicalKeyboardKey.keyA.usbHidUsage, true)]);
-      },
-    );
-    testWidgets(
-      'Предлагает обнаруженный IPv4 и заменяет только адрес приглашения',
-      (tester) async {
-        const secret = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-        controller.devices = [
-          (name: 'Другой ПК', address: '192.168.1.4:44112'),
-        ];
-        await showWorkspace(tester);
-        await tester.tap(find.text('Другой ПК'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Подключиться по приглашению'));
-        await tester.pumpAndSettle();
-        expect(find.widgetWithText(TextField, '192.168.1.4'), findsOneWidget);
-        await tester.enterText(invitation, 'punk://192.168.1.80:44112#$secret');
-        await tester.enterText(find.byType(TextField).at(1), '192.168.1.44');
-        await tester.pump();
+      expect(controller.releases, 1);
+      expect(controller.keys, [(PhysicalKeyboardKey.keyA.usbHidUsage, true)]);
+    });
+    testWidgets('Suggests the discovered IPv4 address and replaces only the invitation host', (tester) async {
+      const secret = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+      controller.devices = [(name: 'Other computer', address: '192.168.1.4:44112')];
+      await showWorkspace(tester);
+      await tester.tap(find.text('Other computer'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Connect by invitation'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, '192.168.1.4'), findsOneWidget);
+      await tester.enterText(invitation, 'punk://192.168.1.80:44112#$secret');
+      await tester.enterText(find.byType(TextField).at(1), '192.168.1.44');
+      await tester.pump();
 
-        await tester.tap(connect);
-        await tester.pumpAndSettle();
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
 
-        expect(controller.connections, ['punk://192.168.1.44:44112#$secret']);
-        expect(surface, findsOneWidget);
-      },
-    );
+      expect(controller.connections, ['punk://192.168.1.44:44112#$secret']);
+      expect(surface, findsOneWidget);
+    });
 
-    testWidgets('Синхронизация фокуса не добавляет модификаторы к D', (
-      tester,
-    ) async {
+    testWidgets('Focus synchronization does not add modifiers to D', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
       await tester.tap(surface);
       await tester.pump();
 
-      void synchronizeKey(
-        KeyEventType type,
-        PhysicalKeyboardKey physical,
-        LogicalKeyboardKey logical,
-      ) {
+      void synchronizeKey(KeyEventType type, PhysicalKeyboardKey physical, LogicalKeyboardKey logical) {
         tester.binding.platformDispatcher.onKeyData!(
           KeyData(
             timeStamp: Duration.zero,
@@ -992,24 +861,12 @@ void main() {
         );
       }
 
-      synchronizeKey(
-        KeyEventType.down,
-        PhysicalKeyboardKey.metaLeft,
-        LogicalKeyboardKey.metaLeft,
-      );
+      synchronizeKey(KeyEventType.down, PhysicalKeyboardKey.metaLeft, LogicalKeyboardKey.metaLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
-      synchronizeKey(
-        KeyEventType.up,
-        PhysicalKeyboardKey.metaLeft,
-        LogicalKeyboardKey.metaLeft,
-      );
+      synchronizeKey(KeyEventType.up, PhysicalKeyboardKey.metaLeft, LogicalKeyboardKey.metaLeft);
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
-      synchronizeKey(
-        KeyEventType.up,
-        PhysicalKeyboardKey.altLeft,
-        LogicalKeyboardKey.altLeft,
-      );
+      synchronizeKey(KeyEventType.up, PhysicalKeyboardKey.altLeft, LogicalKeyboardKey.altLeft);
       expect(controller.keys, [
         (PhysicalKeyboardKey.keyD.usbHidUsage, true),
         (PhysicalKeyboardKey.keyD.usbHidUsage, false),
@@ -1018,9 +875,7 @@ void main() {
       ]);
     });
 
-    testWidgets('Передаёт повтор физической клавиши в активном кадре', (
-      tester,
-    ) async {
+    testWidgets('Forwards physical key repeats in the active frame', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
       await tester.tap(surface);
@@ -1037,14 +892,12 @@ void main() {
       ]);
     });
 
-    testWidgets('Ожидает первый кадр до открытия поверхности для ввода', (
-      tester,
-    ) async {
+    testWidgets('Waits for the first frame before accepting input', (tester) async {
       controller.isConnected = true;
       controller.remoteAspectRatio = null;
       await showWorkspace(tester);
 
-      expect(find.text('Ожидание изображения…'), findsOneWidget);
+      expect(find.text('Waiting for video…'), findsOneWidget);
       expect(surface, findsNothing);
     });
   });

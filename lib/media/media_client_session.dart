@@ -1,6 +1,6 @@
 part of 'desktop_media.dart';
 
-/// Сеанс просмотра удалённого экрана с отправкой ввода
+/// Remote screen viewer with a reliable input channel.
 final class MediaClientSession {
   MediaClientSession._(
     this._renderer,
@@ -14,138 +14,158 @@ final class MediaClientSession {
     required this._lanAddresses,
     required void Function() onClosed,
   }) : _nativeVideo = nativeVideo {
-    if (nativeVideo != null && (_benchmarkPath?.isNotEmpty ?? false)) {
+    if (Platform.isWindows && nativeVideo != null && (_benchmarkPath?.isNotEmpty ?? false)) {
       _trace = _NativeHevcBenchmark();
     }
-    _connection = _MediaPeer(
-      peer,
-      onClosed: onClosed,
-      release: _disposeRenderer,
-    );
+    _connection = _MediaPeer(peer, onClosed: onClosed, release: _disposeRenderer);
     _connection.watchInput(_input);
-    _clipboard = _bindClipboard(clipboard, () => _connection.isOpen);
+    _clipboard = _connection.bindClipboard(clipboard);
     if (nativeVideo != null) _connection.watchInput(nativeVideo);
     if (_lanAddresses != null) {
       peer.onSelectedCandidatePairChanged = (pair) {
         _lanPairConfirmed = false;
         _checkLanPair(
-          _parseIceCandidate(pair.local.candidate ?? '')?.address,
-          _parseIceCandidate(pair.remote.candidate ?? '')?.address,
+          _IceCandidates.parse(pair.local.candidate ?? '')?.address,
+          _IceCandidates.parse(pair.remote.candidate ?? '')?.address,
         );
       };
     }
-    _input.onMessage = (message) {
-      if (message.isBinary || !_connection.isOpen) return;
-      if (message.text.startsWith('["$_directHevcTcpTicket"')) {
-        _acceptDirectTcpTicket(message.text);
-        return;
-      }
-      if (message.text.startsWith('["$_hostStatsReply"')) {
-        _acceptHostStats(message.text);
-        return;
-      }
-      if (message.text.startsWith('["$_desktopGeometry"')) {
-        if (_decodeControl(message.text)
-            case [_desktopGeometry, final int width, final int height]
-            when width > 0 && width <= 16384 && height > 0 && height <= 16384) {
-          _actualDesktopSize = (width: width, height: height);
-        }
-        return;
-      }
-      if (_profileUpdate == null) return;
-      final reply = _decodeControl(message.text);
-      if (reply is! List ||
-          reply.length < 2 ||
-          reply[0] != _tuneAck ||
-          reply[1] != _profileSequence ||
-          _profileUpdate!.isCompleted) {
-        return;
-      }
-      _profileUpdate!.complete(switch (reply) {
-        [_, _, final int width, final int height, final int fps] => (
-          width: width,
-          height: height,
-          fps: fps,
-        ),
-        _ => null,
-      });
-    };
+    _input.onMessage = _onMessage;
     _renderer?.onResize = _updateAspectRatio;
-    // В Windows медиапоток доступен рендереру после регистрации в onAddStream
+    // Windows requires stream registration in onAddStream before rendering.
     if (_renderer != null) peer.onAddStream = _onAddStream;
   }
 
-  late final _MediaPeer _connection;
-  late final ClipboardSync _clipboard;
-  final RTCVideoRenderer? _renderer;
-  final RTCDataChannel _input;
-  final RTCDataChannel? _nativeVideo;
-  final InternetAddress? _directTcpAddress;
-  bool _waitingForTcpTicket = false;
-  _NativeHevcReceiver? _nativeHevc;
-  final bool _tcpOnly;
-  final ({String local, String remote})? _lanAddresses;
-  bool _lanPairConfirmed = false;
-  FormatException? _lanPairFailure;
-  final _aspectRatio = ValueNotifier<double?>(null);
-  final _diagnostics = ValueNotifier<StreamDiagnostics?>(null);
-  final _measurements = _MediaDiagnostics();
-  final _benchmarkPath = Platform.environment['PUNK_BENCHMARK_TRACE'];
-  _NativeHevcBenchmark? _trace;
-  Future<void>? _traceWrite;
+  /// Maximum age of an outstanding statistics request.
   static const _hostStatsTimeout = Duration(seconds: 3);
-  Timer? _statsTimer;
-  bool _readingStats = false;
-  HostStreamDiagnostics? _hostStats;
-  Stopwatch? _hostStatsRequestAge;
-  int _hostStatsSequence = 0;
-  bool _receivedHostStats = false;
-  int _profileSequence = 0;
-  Completer<StreamProfile?>? _profileUpdate;
-  Future<void>? _videoBinding;
-  StreamDesktopSize? _actualDesktopSize;
-  StreamDesktopSize? get actualDesktopSize => _actualDesktopSize;
 
-  /// Предложение WebRTC с локальными ICE-кандидатами для канала согласования
+  /// Owns connection teardown and the remote close notification.
+  late final _MediaPeer _connection;
+
+  /// Text synchronization bound to this peer.
+  late final ClipboardSync _clipboard;
+
+  /// Standard video surface when rendering a WebRTC track.
+  final RTCVideoRenderer? _renderer;
+
+  /// Reliable channel for input and session control.
+  final RTCDataChannel _input;
+
+  /// Optional encoded video channel and fallback for direct transport.
+  final RTCDataChannel? _nativeVideo;
+
+  /// Host address eligible for a direct video connection.
+  final InternetAddress? _directTcpAddress;
+
+  /// Whether a new transport ticket can be accepted.
+  bool _waitingForTcpTicket = false;
+
+  /// Native decoder and texture for this session.
+  _NativeHevcReceiver? _nativeHevc;
+
+  /// Whether negotiation must exclude non-TCP candidates.
+  final bool _tcpOnly;
+
+  /// Required local and remote addresses for a LAN-only connection.
+  final ({String local, String remote})? _lanAddresses;
+
+  /// Whether the selected route matches both requested addresses.
+  bool _lanPairConfirmed = false;
+
+  /// Persistent route rejection preventing further input.
+  FormatException? _lanPairFailure;
+
+  /// Last known image proportions for coordinate mapping.
+  final _aspectRatio = ValueNotifier<double?>(null);
+
+  /// Observable snapshot of incoming video statistics.
+  final _diagnostics = ValueNotifier<StreamDiagnostics?>(null);
+
+  /// History used to calculate rates across reports.
+  final _measurements = _MediaDiagnostics();
+
+  /// Optional output destination for benchmark samples.
+  final _benchmarkPath = Platform.environment['PUNK_BENCHMARK_TRACE'];
+
+  /// Native cadence measurements when tracing is enabled.
+  _NativeHevcBenchmark? _trace;
+
+  /// Pending write protecting trace order.
+  Future<void>? _traceWrite;
+
+  /// Periodic measurement schedule.
+  Timer? _statsTimer;
+
+  /// Prevents overlapping statistics reads.
+  bool _readingStats = false;
+
+  /// Latest measurements reported by the host.
+  HostStreamDiagnostics? _hostStats;
+
+  /// Elapsed time since requesting remote statistics.
+  Stopwatch? _hostStatsRequestAge;
+
+  /// Older native hosts only accept the original two-field request.
+  bool _requestFrameClock = true;
+
+  /// Correlation identifier for host measurements.
+  int _hostStatsSequence = 0;
+
+  /// Whether the host has demonstrated statistics support.
+  bool _receivedHostStats = false;
+
+  /// Correlation identifier for quality changes.
+  int _profileSequence = 0;
+
+  /// Pending acknowledgement of a quality request.
+  Completer<StreamProfile?>? _profileUpdate;
+
+  /// Outstanding attachment of a remote video track.
+  Future<void>? _videoBinding;
+
+  /// Latest desktop size announced by the host.
+  StreamDesktopSize? _actualDesktopSize;
+
+  /// WebRTC offer including local ICE candidates.
   final String offer;
 
-  /// Отношение ширины к высоте кадра с учётом поворота
+  /// Physical host dimensions when available.
+  StreamDesktopSize? get actualDesktopSize => _actualDesktopSize;
+
+  /// Width to height ratio after rotation.
   ///
-  /// Может быть null до получения первого размера кадра
+  /// Null until the first frame dimensions are available.
   double? get aspectRatio => _aspectRatio.value;
 
-  /// Изменения пропорций декодированного изображения во время сеанса
+  /// Changes to the aspect ratio of the decoded image.
   ValueListenable<double?> get aspectRatioChanges => _aspectRatio;
+
+  /// Current measurements or null before the first sample.
   ValueListenable<StreamDiagnostics?> get streamDiagnostics => _diagnostics;
 
-  /// Устанавливает ответ хоста для запуска обмена медиа и вводом
+  /// Applies the host answer to start exchanging media and input.
   Future<void> complete(String answer) async {
     if (!_connection.isOpen) {
-      throw StateError('Сеанс просмотра уже закрыт');
+      throw StateError('Viewer session already closed');
     }
     if (_nativeVideo case final wire?) {
       if (_nativeHevc != null) {
-        throw StateError('Нативный видеопоток уже согласован');
+        throw StateError('Native video already negotiated');
       }
-      final profile = _readNativeHevcAnswer(answer);
+      final profile = _HevcDescription.readAnswer(answer);
       _trace?.event('answer', 'nativeHevc');
-      const windows = WindowsDesktopControls();
-      final textureId = await windows.createNativeHevcDecoder(
-        width: profile.width,
-        height: profile.height,
-        fps: profile.fps,
-      );
+      final decoder = NativeHevcDecoder.current!;
+      final textureId = await decoder.createNativeHevcDecoder(width: profile.width, height: profile.height, fps: profile.fps);
       if (!_connection.isOpen) {
-        await windows.closeNativeHevcDecoder(textureId);
-        throw StateError('Сеанс просмотра уже закрыт');
+        await decoder.closeNativeHevcDecoder(textureId);
+        throw StateError('Viewer session already closed');
       }
       _nativeHevc = _NativeHevcReceiver(
+        controls: decoder,
         profile: profile,
         textureId: textureId,
         wire: wire,
-        directTcpAddress: _directHevcTcpLine.hasMatch(answer)
-            ? _directTcpAddress
-            : null,
+        directTcpAddress: _HevcDescription.directTcp.hasMatch(answer) ? _directTcpAddress : null,
         benchmark: _trace,
         sendKeyFrameRequest: () => sendInput(_nativeHevcKeyframeRequest),
         onDirectTcpFailure: _fallbackToNativeDataChannel,
@@ -156,48 +176,41 @@ final class MediaClientSession {
         },
         onError: (error, stack) {
           if (_connection.isOpen) {
-            _reportMediaError(error, stack, 'Декодирование нативного HEVC');
+            _MediaPeer.reportError(error, stack, 'Decoding native HEVC');
             _connection.connectionLost();
           }
         },
       );
-      answer = _stripNativeHevcLines(answer);
+      answer = _HevcDescription.strip(answer);
     }
     final lanAddress = _lanAddresses?.remote;
     final sdp = _tcpOnly || lanAddress != null
-        ? _restrictIceCandidates(
+        ? _IceCandidates.restrict(
             answer,
             tcpOnly: _tcpOnly,
             lanAddress: lanAddress,
             noCandidates: lanAddress != null
-                ? 'Хост не предложил ICE-кандидаты для LAN-адреса $lanAddress.'
-                : 'Хост не предложил ICE-кандидаты TCP.',
+                ? 'The host offered no ICE candidates for LAN address $lanAddress.'
+                : 'The host offered no TCP ICE candidates.',
           )
         : answer;
-    return _connection.peer.setRemoteDescription(
-      RTCSessionDescription(sdp, 'answer'),
-    );
+    return _connection.peer.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
   }
 
-  /// Освобождает соединение и поверхность просмотра
+  /// Releases the connection and rendering surface.
   Future<void> close() => _connection.close();
 
-  void setClipboardSyncEnabled(bool enabled) =>
-      _clipboard.setViewerEnabled(enabled);
+  /// Changes text sharing without restarting video.
+  void setClipboardSyncEnabled(bool enabled) => _clipboard.setViewerEnabled(enabled);
 
-  /// Ожидает первый размер кадра и готовность канала ввода
-  Future<void> waitUntilReady({
-    Duration timeout = const Duration(seconds: 12),
-  }) async {
+  /// Waits for both frame dimensions and a usable input channel.
+  Future<void> waitUntilReady({Duration timeout = const Duration(seconds: 12)}) async {
     final ready = Completer<void>();
     Timer? tcpRetry;
     Timer? tcpDeadline;
     var sendingTcpRequest = false;
     Future<void> requestTcpTicket() async {
-      if (!_waitingForTcpTicket ||
-          sendingTcpRequest ||
-          !_connection.isOpen ||
-          _input.state != RTCDataChannelState.RTCDataChannelOpen) {
+      if (!_waitingForTcpTicket || sendingTcpRequest || !_connection.isOpen || _input.state != RTCDataChannelState.RTCDataChannelOpen) {
         return;
       }
       sendingTcpRequest = true;
@@ -216,20 +229,14 @@ final class MediaClientSession {
       if (ready.isCompleted) return;
       if (_lanPairFailure case final failure?) {
         ready.completeError(failure);
-      } else if (!_connection.isOpen ||
-          _input.state == RTCDataChannelState.RTCDataChannelClosed) {
-        ready.completeError(
-          StateError('Соединение закрыто до получения первого кадра'),
-        );
+      } else if (!_connection.isOpen || _input.state == RTCDataChannelState.RTCDataChannelClosed) {
+        ready.completeError(StateError('Connection closed before the first frame'));
       } else if (_input.state == RTCDataChannelState.RTCDataChannelOpen) {
         if (_aspectRatio.value != null) {
           ready.complete();
         } else if (_nativeHevc?.directTcpAddress != null && tcpRetry == null) {
           _waitingForTcpTicket = true;
-          tcpDeadline = Timer(
-            const Duration(seconds: 4),
-            _fallbackToNativeDataChannel,
-          );
+          tcpDeadline = Timer(const Duration(seconds: 4), _fallbackToNativeDataChannel);
           // The local channel can open before the remote listener is ready.
           tcpRetry = Timer.periodic(const Duration(milliseconds: 250), (timer) {
             if (_waitingForTcpTicket) {
@@ -243,20 +250,14 @@ final class MediaClientSession {
       }
     }
 
-    final subscription = _input.stateChangeStream.listen(
-      (_) => update(),
-      onDone: update,
-    );
+    final subscription = _input.stateChangeStream.listen((_) => update(), onDone: update);
     _aspectRatio.addListener(update);
     update();
     try {
       await ready.future.timeout(timeout);
       if (_lanAddresses != null) await _confirmLanPair();
       unawaited(_requestDesktopGeometry());
-      _statsTimer ??= Timer.periodic(
-        const Duration(milliseconds: 1500),
-        (_) => unawaited(_pollStats()),
-      );
+      _statsTimer ??= Timer.periodic(const Duration(milliseconds: 1500), (_) => unawaited(_pollStats()));
       unawaited(_pollStats());
     } finally {
       _waitingForTcpTicket = false;
@@ -267,27 +268,24 @@ final class MediaClientSession {
     }
   }
 
+  /// Resumes encoded video on the negotiated data channel.
   void _fallbackToNativeDataChannel() {
-    if (!_connection.isOpen ||
-        _input.state != RTCDataChannelState.RTCDataChannelOpen) {
+    if (!_connection.isOpen || _input.state != RTCDataChannelState.RTCDataChannelOpen) {
       return;
     }
     _waitingForTcpTicket = false;
     _nativeHevc?.useDataChannel();
     unawaited(
-      _input.send(RTCDataChannelMessage(_directHevcTcpFallback)).catchError((
-        Object error,
-        StackTrace stack,
-      ) {
+      _input.send(RTCDataChannelMessage(_directHevcTcpFallback)).catchError((Object error, StackTrace stack) {
         if (_connection.isOpen) _connection.connectionLost();
       }),
     );
   }
 
+  /// Starts direct video only for a valid pending ticket.
   void _acceptDirectTcpTicket(String payload) {
     if (!_waitingForTcpTicket) return;
-    if (_decodeControl(payload)
-        case [_directHevcTcpTicket, final int port, final String encodedKey]
+    if (_MediaPeer.decodeControl(payload) case [_directHevcTcpTicket, final int port, final String encodedKey]
         when port >= 1 && port <= 65535 && encodedKey.length == 44) {
       try {
         final key = base64Url.decode(encodedKey);
@@ -296,58 +294,79 @@ final class MediaClientSession {
           _nativeHevc?.connectDirectTcp(port, key);
         }
       } on FormatException {
-        // Игнорируем некорректный билет. Подключение ограничено по времени.
+        // Invalid tickets cannot extend the connection deadline.
       }
     }
   }
 
+  /// Routes control replies and resolves the matching quality request.
+  void _onMessage(RTCDataChannelMessage message) {
+    if (message.isBinary || !_connection.isOpen) return;
+    final payload = message.text;
+    if (payload.startsWith('["$_directHevcTcpTicket"')) {
+      _acceptDirectTcpTicket(payload);
+      return;
+    }
+    if (payload.startsWith('["$_hostStatsReply"')) {
+      _acceptHostStats(payload);
+      return;
+    }
+    if (payload.startsWith('["$_desktopGeometry"')) {
+      if (_MediaPeer.decodeControl(payload) case [_desktopGeometry, final int width, final int height]
+          when width > 0 && width <= 16384 && height > 0 && height <= 16384) {
+        _actualDesktopSize = (width: width, height: height);
+      }
+      return;
+    }
+    final update = _profileUpdate;
+    if (update == null || update.isCompleted) return;
+    final reply = _MediaPeer.decodeControl(payload);
+    if (reply is! List || reply.length < 2 || reply[0] != _tuneAck || reply[1] != _profileSequence) {
+      return;
+    }
+    update.complete(switch (reply) {
+      [_, _, final int width, final int height, final int fps] => (width: width, height: height, fps: fps),
+      _ => null,
+    });
+  }
+
+  /// Requests physical dimensions independently of the encoded image.
   Future<void> _requestDesktopGeometry() async {
     try {
       await _input.send(RTCDataChannelMessage('["$_desktopGeometry"]'));
     } catch (_) {
-      // Диагностика не влияет на запуск сеанса.
+      // Optional geometry must not delay startup.
     }
   }
 
+  /// Waits for the applied profile and rejects overlapping changes.
   Future<StreamProfile> updateStreamProfile(StreamProfile profile) async {
     if (_nativeVideo != null) {
-      throw StateError('Разрешение нативного HEVC задаётся при подключении.');
+      throw FixedResolutionError();
     }
-    if (!_connection.isOpen ||
-        _input.state != RTCDataChannelState.RTCDataChannelOpen) {
-      throw StateError('Сеанс уже завершён');
+    if (!_connection.isOpen || _input.state != RTCDataChannelState.RTCDataChannelOpen) {
+      throw StateError('Session already ended');
     }
     if (_profileUpdate != null) {
-      throw StateError('Настройки ещё применяются');
+      throw StateError('Settings are still being applied');
     }
     final update = Completer<StreamProfile?>();
     _profileUpdate = update;
     final id = ++_profileSequence;
     try {
-      await _input.send(
-        RTCDataChannelMessage(
-          jsonEncode([
-            _tuneProfile,
-            id,
-            profile.width,
-            profile.height,
-            profile.fps,
-          ]),
-        ),
-      );
+      await _input.send(RTCDataChannelMessage(jsonEncode([_tuneProfile, id, profile.width, profile.height, profile.fps])));
       final applied = await update.future.timeout(
         const Duration(seconds: 4),
-        onTimeout: () => throw StateError(
-          'Хост не подтвердил смену качества. Задайте настройки при новом подключении.',
-        ),
+        onTimeout: () => throw StateError('The host did not confirm the quality change. Set quality when reconnecting.'),
       );
-      if (applied == null) throw StateError('Хост отклонил параметры качества');
+      if (applied == null) throw StateError('The host rejected the quality settings');
       return applied;
     } finally {
       _profileUpdate = null;
     }
   }
 
+  /// Publishes a fresh sample when no previous read is pending.
   Future<void> _pollStats() async {
     if (!_connection.isOpen) return;
     if (_lanAddresses == null || _lanPairConfirmed) _requestHostStats();
@@ -369,7 +388,7 @@ final class MediaClientSession {
         }
       }
     } catch (_) {
-      // Некоторые сборки WebRTC не предоставляют статистику для всех дорожек.
+      // Some WebRTC builds omit statistics for individual tracks.
       if (_connection.isOpen) {
         if (_lanAddresses != null && !_lanPairConfirmed) {
           _connection.connectionLost();
@@ -382,6 +401,7 @@ final class MediaClientSession {
     }
   }
 
+  /// Combines video, route and host measurements for the active transport.
   StreamDiagnostics? _readDiagnostics(List<StatsReport> reports) {
     if (_nativeHevc case final receiver?) {
       return receiver.readStats(reports, _hostStats);
@@ -391,21 +411,12 @@ final class MediaClientSession {
     return _measurements.read(reports, renderer.value, _hostStats);
   }
 
-  Future<void> _writeBenchmarkSample(
-    String path,
-    StreamDiagnostics sample,
-    List<StatsReport> reports,
-  ) async {
+  /// Appends a bounded trace sample without delaying video delivery.
+  Future<void> _writeBenchmarkSample(String path, StreamDiagnostics sample, List<StatsReport> reports) async {
     try {
       final host = sample.host;
-      final codecId = reports
-          .where((report) => report.type == 'inbound-rtp' && _isVideo(report))
-          .firstOrNull
-          ?.values['codecId'];
-      final fmtp = reports
-          .where((report) => report.type == 'codec' && report.id == codecId)
-          .firstOrNull
-          ?.values['sdpFmtpLine'];
+      final codecId = reports.where((report) => report.type == 'inbound-rtp' && _MediaStats.isVideo(report)).firstOrNull?.values['codecId'];
+      final fmtp = reports.where((report) => report.type == 'codec' && report.id == codecId).firstOrNull?.values['sdpFmtpLine'];
       final cadence = await _nativeHevc?.readBenchmarkCadence();
       final line = jsonEncode({
         'timeMs': DateTime.now().millisecondsSinceEpoch,
@@ -416,6 +427,8 @@ final class MediaClientSession {
         'fps': sample.fps,
         'bitrateMbps': sample.bitrateMbps,
         'decodeMs': sample.averageDecodeMs,
+        'frameDeliveryMs': sample.frameDeliveryMs,
+        'receiverProcessingMs': sample.receiverProcessingMs,
         'decoder': sample.decoderImplementation,
         'bufferMs': sample.jitterBufferMs,
         'roundTripMs': sample.roundTripMs,
@@ -425,6 +438,7 @@ final class MediaClientSession {
         'captureFps': host?.captureFps,
         'encodeFps': host?.encodedFps,
         'encodeMs': host?.averageEncodeMs,
+        'encoder': host?.encoderImplementation,
         'availableMbps': host?.availableOutgoingMbps,
         'limitation': host?.qualityLimitationReason,
         'protocol': sample.candidateProtocol,
@@ -432,31 +446,29 @@ final class MediaClientSession {
       });
       await File(path).writeAsString('$line\n', mode: FileMode.append);
     } on FileSystemException {
-      // Диагностика не должна влиять на сеанс при ошибке записи.
+      // Trace failures must not interrupt playback.
     }
   }
 
+  /// Checks the active route before allowing LAN-only input.
   Future<void> _confirmLanPair() async {
     if (!_lanPairConfirmed && _lanPairFailure == null) {
       try {
-        final reports = await _connection.peer.getStats().timeout(
-          const Duration(seconds: 2),
-        );
+        final reports = await _connection.peer.getStats().timeout(const Duration(seconds: 2));
         _checkReportedLanPair(reports);
       } catch (_) {
-        // Без отчёта используем только подтверждение от события ICE.
+        // Without statistics, only an ICE event can confirm the selected route.
       }
     }
     if (_lanPairFailure case final failure?) throw failure;
     if (!_lanPairConfirmed || !_connection.isOpen) {
-      throw const FormatException(
-        'Не удалось подтвердить соединение между выбранными LAN-адресами.',
-      );
+      throw const MediaRouteException('Could not verify the connection between the selected LAN addresses.');
     }
   }
 
+  /// Validates the local and remote candidates reported by WebRTC.
   void _checkReportedLanPair(List<StatsReport> reports) {
-    final candidate = _selectedCandidatePair(reports, null);
+    final candidate = _MediaStats.selectedCandidatePair(reports, null);
     if (candidate == null) return;
     String? address(StatsReport? report) {
       final value = report?.values['address'] ?? report?.values['ip'];
@@ -464,46 +476,47 @@ final class MediaClientSession {
     }
 
     _checkLanPair(
-      address(_pairCandidate(reports, candidate, local: true)),
-      address(_pairCandidate(reports, candidate, local: false)),
+      address(_MediaStats.pairCandidate(reports, candidate, local: true)),
+      address(_MediaStats.pairCandidate(reports, candidate, local: false)),
     );
   }
 
+  /// Records route confirmation or a mismatch that blocks input.
   void _checkLanPair(String? local, String? remote) {
     final expected = _lanAddresses!;
-    if ((local != null && local != expected.local) ||
-        (remote != null && remote != expected.remote)) {
-      _lanPairFailure = const FormatException(
-        'WebRTC выбрал другой маршрут вместо указанных LAN-адресов.',
-      );
+    if ((local != null && local != expected.local) || (remote != null && remote != expected.remote)) {
+      _lanPairFailure = const MediaRouteException('WebRTC selected a different LAN route.');
       _connection.connectionLost();
     } else if (local == expected.local && remote == expected.remote) {
       _lanPairConfirmed = true;
     }
   }
 
+  /// Requests a fresh sample without overlapping an existing request.
   void _requestHostStats() {
     final pending = _hostStatsRequestAge;
     if (pending != null && pending.elapsed < _hostStatsTimeout) return;
-    if (pending != null) _hostStats = null;
+    if (pending != null) {
+      _hostStats = null;
+      if (!_receivedHostStats) _requestFrameClock = false;
+    }
     _hostStatsRequestAge = null;
-    // У старых хостов нет ответа на эту команду.
+    // Older hosts do not reply to statistics requests.
     if ((!_receivedHostStats && _hostStatsSequence >= 3) ||
         _input.state != RTCDataChannelState.RTCDataChannelOpen ||
         (_input.bufferedAmount ?? 0) >= 4096) {
       return;
     }
-    final request = jsonEncode([_hostStatsRequest, ++_hostStatsSequence]);
+    final request = jsonEncode([_hostStatsRequest, ++_hostStatsSequence, if (_nativeHevc != null && _requestFrameClock) 'frame-clock']);
     _hostStatsRequestAge = Stopwatch()..start();
-    unawaited(
-      _input.send(RTCDataChannelMessage(request)).catchError((Object _) {}),
-    );
+    unawaited(_input.send(RTCDataChannelMessage(request)).catchError((Object _) {}));
   }
 
+  /// Accepts measurements for the current request only.
   void _acceptHostStats(String payload) {
     final pending = _hostStatsRequestAge;
     if (pending == null || pending.elapsed >= _hostStatsTimeout) return;
-    if (_decodeControl(payload, maxLength: _hostStatsReplyLimit)
+    if (_MediaPeer.decodeControl(payload, maxLength: _hostStatsReplyLimit)
         case [
           _hostStatsReply,
           final int id,
@@ -514,43 +527,44 @@ final class MediaClientSession {
           final qualityLimitation,
           final encoder,
           final powerEfficient,
+          ...final clock,
         ]
         when id == _hostStatsSequence) {
+      if (clock case [final int hostUs, final int processingUs] when _nativeHevc != null) {
+        _nativeHevc!.delivery.synchronize(hostUs: hostUs, processingUs: processingUs, elapsedUs: pending.elapsedMicroseconds);
+      } else if (clock.isNotEmpty) {
+        return;
+      }
       _hostStatsRequestAge = null;
       _receivedHostStats = true;
       _hostStats = (
-        captureFps: _stat(captureFps),
-        encodedFps: _stat(encodedFps),
-        averageEncodeMs: _stat(averageEncodeMs),
-        availableOutgoingMbps: _stat(outgoingMbps),
-        qualityLimitationReason: _qualityLimitation(qualityLimitation),
-        encoderImplementation: _codecImplementation(encoder),
-        powerEfficientEncoder: _statsBool(powerEfficient),
+        captureFps: _MediaStats.number(captureFps),
+        encodedFps: _MediaStats.number(encodedFps),
+        averageEncodeMs: _MediaStats.number(averageEncodeMs),
+        availableOutgoingMbps: _MediaStats.number(outgoingMbps),
+        qualityLimitationReason: _MediaStats.qualityLimitation(qualityLimitation),
+        encoderImplementation: _MediaStats.codecImplementation(encoder),
+        powerEfficientEncoder: _MediaStats.boolean(powerEfficient),
       );
     }
   }
 
-  /// Отправляет событие в надёжный упорядоченный канал после его открытия
+  /// Sends input in order once the reliable channel is open.
   void sendInput(String payload) {
-    if (!_connection.isOpen ||
-        (_lanAddresses != null && !_lanPairConfirmed) ||
-        _input.state != RTCDataChannelState.RTCDataChannelOpen) {
+    if (!_connection.isOpen || (_lanAddresses != null && !_lanPairConfirmed) || _input.state != RTCDataChannelState.RTCDataChannelOpen) {
       return;
     }
     unawaited(
-      _input.send(RTCDataChannelMessage(payload)).catchError((
-        Object error,
-        StackTrace stack,
-      ) {
+      _input.send(RTCDataChannelMessage(payload)).catchError((Object error, StackTrace stack) {
         if (_connection.isOpen) {
-          _reportMediaError(error, stack, 'Передача события ввода');
+          _MediaPeer.reportError(error, stack, 'Sending an input event');
           _connection.connectionLost();
         }
       }),
     );
   }
 
-  /// Текстура удалённого изображения, занимающая заданную область ввода
+  /// Remote texture fitted to the input area.
   Widget buildSurface() {
     if (_nativeHevc case final receiver?) {
       return Texture(textureId: receiver.textureId);
@@ -561,10 +575,7 @@ final class MediaClientSession {
       valueListenable: renderer,
       builder: (context, frame, child) {
         final textureId = renderer.textureId;
-        if (frame.width <= 0 ||
-            frame.height <= 0 ||
-            !renderer.renderVideo ||
-            textureId == null) {
+        if (frame.width <= 0 || frame.height <= 0 || !renderer.renderVideo || textureId == null) {
           return const SizedBox.expand();
         }
         return Texture(textureId: textureId);
@@ -572,6 +583,7 @@ final class MediaClientSession {
     );
   }
 
+  /// Publishes changes in the displayed frame proportions.
   void _updateAspectRatio() {
     final frame = _renderer?.value;
     if (frame == null) return;
@@ -580,6 +592,7 @@ final class MediaClientSession {
     }
   }
 
+  /// Schedules attachment of the incoming stream.
   void _onAddStream(MediaStream stream) {
     final tracks = stream.getVideoTracks();
     if (tracks.isEmpty || _videoBinding != null) {
@@ -588,17 +601,19 @@ final class MediaClientSession {
     _videoBinding = _attachVideo(stream, tracks.first.id);
   }
 
+  /// Binds video to the rendering surface while the peer is active.
   Future<void> _attachVideo(MediaStream stream, String? trackId) async {
     try {
       await _renderer?.setSrcObject(stream: stream, trackId: trackId);
     } catch (error, stack) {
       if (_connection.isOpen) {
-        _reportMediaError(error, stack, 'Привязка удалённой видеодорожки');
+        _MediaPeer.reportError(error, stack, 'Attaching the remote video track');
         _connection.connectionLost();
       }
     }
   }
 
+  /// Waits for outstanding video work and releases rendering resources.
   Future<void> _disposeRenderer() async {
     _clipboard.close();
     _statsTimer?.cancel();
@@ -613,11 +628,7 @@ final class MediaClientSession {
           ? null
           : () async {
               await _traceWrite;
-              await _writeBenchmarkSample(
-                _benchmarkPath!,
-                _nativeHevc!.readStats(const [], _hostStats),
-                const [],
-              );
+              await _writeBenchmarkSample(_benchmarkPath!, _nativeHevc!.readStats(const [], _hostStats), const []);
             },
     );
   }

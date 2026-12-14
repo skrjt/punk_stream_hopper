@@ -1,55 +1,81 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter/widgets.dart';
 import 'package:stream_core/stream_core.dart';
-import 'package:stream_lan/stream_lan.dart';
 import 'package:synchronized/synchronized.dart';
 
-import '../workspace/desktop_controller.dart';
 import 'desktop_client_session.dart';
-import 'lan_desktop_platform.dart';
-import 'stream_diagnostics.dart';
+import 'desktop_controller.dart';
+import 'pairing_gateway.dart';
+import 'viewer_quality.dart';
 
-/// Состояние экрана и управление входящим и исходящим подключениями
+/// Coordinates incoming and outgoing sessions for the desktop workspace.
 final class DesktopSessionController extends DesktopController {
-  DesktopSessionController({
-    required this._platform,
-    required this._fullscreen,
-  }) {
-    _discovery = _platform.devices.listen(
-      _updateDevices,
-      onError: _discoveryFailed,
-    );
+  DesktopSessionController({required this._platform, required this._fullscreen, this.readMonitor}) {
+    _discovery = _platform.devices.listen(_updateDevices, onError: _discoveryFailed);
   }
 
+  @override
+  final Future<ViewerMonitor?> Function()? readMonitor;
+
+  /// Access to local hosting, discovery and outgoing connections.
   final RemoteDesktopPlatform<DesktopClientSession> _platform;
+
+  /// Applies window changes and completes when the OS accepts them.
   final Future<void> Function(bool) _fullscreen;
+
+  /// Serializes viewer connection, shutdown and window transitions.
   final _clientOperations = Lock();
+
+  /// Prevents overlap between broadcast startup and shutdown.
   final _hostOperations = Lock();
-  final _qualityOperations = Lock();
-  final _automaticFrameRate = AutomaticStreamFrameRate();
+
+  /// Quality policy owned by the current streaming session.
+  ViewerQuality? _quality;
+
+  /// Subscription to nearby host changes.
   late final StreamSubscription<List<DiscoveredPeer>> _discovery;
+
+  /// Current outgoing connection, if established.
   DesktopClientSession? _client;
+
+  /// Active local broadcast.
   HostSession? _host;
-  LanPairingRequest? _pairingRequest;
-  Completer<bool>? _pairingDecision;
+
+  /// Pending approval and the reply awaited by its requester.
+  ({PairingRequest request, Completer<bool> decision})? _pairing;
+
+  /// Latest visible hosts in discovery order.
   List<DiscoveredPeer> _devices = const [];
+
+  /// Whether an outgoing handshake is in progress.
   bool _isConnecting = false;
+
+  /// Last confirmed window mode.
   bool _isFullscreen = false;
+
+  /// User preference for the statistics overlay.
   bool _showStreamDiagnostics = true;
+
+  /// Clipboard preference retained across connections.
   bool _clipboardSyncEnabled = true;
+
+  /// Whether shutdown has begun and notifications must stop.
   bool _closed = false;
+
+  /// Whether the viewer can currently receive focus.
   bool _viewerActive = true;
+
+  /// User consent to lower background quality.
   bool _reduceQualityWhenUnfocused = false;
-  Timer? _backgroundDelay;
-  MediaDesktopClientSession? _backgroundClient;
-  int? _appliedAutomaticLimit;
-  StreamProfile? _requestedStreamProfile;
-  String? _status;
+
+  /// Selection retained when there is no active quality controller.
+  StreamProfile? _lastProfile;
+
+  /// Session feedback taking precedence over persistent warnings.
+  DesktopStatus? _status;
 
   @override
   String get localName => _platform.localName;
@@ -58,15 +84,7 @@ final class DesktopSessionController extends DesktopController {
   String? get hostInvitation => _host?.invitation.code;
 
   @override
-  LanPairingRequest? get pairingRequest => _pairingRequest;
-
-  @override
-  void decidePairing(bool approved) {
-    final decision = _pairingDecision;
-    if (decision != null && !decision.isCompleted) {
-      decision.complete(approved);
-    }
-  }
+  PairingRequest? get pairingRequest => _pairing?.request;
 
   @override
   List<DiscoveredPeer> get devices => _devices;
@@ -81,23 +99,26 @@ final class DesktopSessionController extends DesktopController {
   bool get isFullscreen => _isFullscreen;
 
   @override
-  String? get statusMessage =>
-      _status ??
-      switch (_platform) {
-        final LanDesktopPlatform platform => platform.trustStorageMessage,
-        _ => null,
-      };
+  DesktopStatus? get statusMessage =>
+      _status ?? (_pairingGateway?.hasTemporaryTrust == true ? const DesktopStatus(DesktopEvent.temporaryTrust) : null);
+
+  /// Optional support for pairing and saved trust.
+  PairingGateway? get _pairingGateway => switch (_platform) {
+    final PairingGateway gateway => gateway,
+    _ => null,
+  };
 
   @override
   double? get remoteAspectRatio => _client?.aspectRatioChanges.value;
 
+  /// Current connection with media controls, when supported.
+  StreamingSession? get _viewer => switch (_client) {
+    final StreamingSession session => session,
+    _ => null,
+  };
+
   @override
-  ValueListenable<StreamDiagnostics?>? get streamDiagnostics =>
-      switch (_client) {
-        MediaDesktopClientSession(:final streamDiagnostics) =>
-          streamDiagnostics,
-        _ => null,
-      };
+  ValueListenable<StreamDiagnostics?>? get streamDiagnostics => _viewer?.streamDiagnostics;
 
   @override
   bool get showStreamDiagnostics => _showStreamDiagnostics;
@@ -106,42 +127,33 @@ final class DesktopSessionController extends DesktopController {
   bool get reduceQualityWhenUnfocused => _reduceQualityWhenUnfocused;
 
   @override
-  bool get backgroundQualityRequested =>
-      _shouldReduceQuality && _backgroundClient != null;
+  bool get backgroundQualityRequested => _quality?.backgroundRequested ?? false;
 
   @override
-  int? get automaticFrameRateLimit =>
-      _requestedStreamProfile == null ? _appliedAutomaticLimit : null;
-
-  int? get _desiredAutomaticLimit =>
-      _requestedStreamProfile == null ? _automaticFrameRate.limit : null;
-
-  bool get _shouldReduceQuality =>
-      _reduceQualityWhenUnfocused && !_viewerActive;
+  int? get automaticFrameRateLimit => _quality?.automaticLimit;
 
   @override
-  StreamProfile? get requestedStreamProfile => _requestedStreamProfile;
+  StreamProfile? get requestedStreamProfile => _quality == null ? _lastProfile : _quality?.profile;
 
   @override
-  StreamDesktopSize? get requestedDesktopSize => switch (_client) {
-    MediaDesktopClientSession(:final requestedDesktopSize) =>
-      requestedDesktopSize,
-    _ => null,
-  };
+  StreamDesktopSize? get requestedDesktopSize => _viewer?.requestedDesktopSize;
 
   @override
-  StreamDesktopSize? get actualDesktopSize => switch (_client) {
-    MediaDesktopClientSession(:final actualDesktopSize) => actualDesktopSize,
-    _ => null,
-  };
+  StreamDesktopSize? get actualDesktopSize => _viewer?.actualDesktopSize;
 
   @override
-  StreamProfile? get targetStreamProfile => switch (_client) {
-    final MediaDesktopClientSession client => client.encodingProfile(
-      _requestedStreamProfile,
-    ),
-    _ => _requestedStreamProfile,
-  };
+  StreamProfile? get targetStreamProfile => _viewer?.encodingProfile(requestedStreamProfile) ?? requestedStreamProfile;
+
+  @override
+  bool get clipboardSyncEnabled => _clipboardSyncEnabled;
+
+  @override
+  void decidePairing(bool approved) {
+    final decision = _pairing?.decision;
+    if (decision != null && !decision.isCompleted) {
+      decision.complete(approved);
+    }
+  }
 
   @override
   void setShowStreamDiagnostics(bool visible) {
@@ -150,15 +162,10 @@ final class DesktopSessionController extends DesktopController {
   }
 
   @override
-  bool get clipboardSyncEnabled => _clipboardSyncEnabled;
-
-  @override
   void setClipboardSyncEnabled(bool enabled) {
     if (_clipboardSyncEnabled == enabled) return;
     _clipboardSyncEnabled = enabled;
-    if (_client case final MediaDesktopClientSession client) {
-      client.media.setClipboardSyncEnabled(enabled);
-    }
+    _viewer?.setClipboardSyncEnabled(enabled);
     _notify();
   }
 
@@ -166,145 +173,48 @@ final class DesktopSessionController extends DesktopController {
   void setReduceQualityWhenUnfocused(bool enabled) {
     if (_closed || _reduceQualityWhenUnfocused == enabled) return;
     _reduceQualityWhenUnfocused = enabled;
-    final client = _client;
-    if (client is MediaDesktopClientSession) _scheduleViewerQuality(client);
+    _syncFocus();
     _notify();
   }
 
   @override
-  Future<void> updateStreamProfile(StreamProfile? profile) =>
-      _qualityOperations.synchronized(() async {
-        final client = _client;
-        if (client is! MediaDesktopClientSession) {
-          throw StateError('Настройки доступны в активном сеансе');
-        }
-        final encoding = client.encodingProfile(profile);
-        final background = _shouldReduceQuality;
-        if (background) _backgroundClient = client;
-        final applied = await client.updateStreamProfile(
-          background ? _backgroundProfile(encoding) : encoding,
-        );
-        if (!identical(_client, client)) return;
-        _backgroundClient = background ? client : null;
-        _requestedStreamProfile = profile;
-        _automaticFrameRate.reset();
-        _appliedAutomaticLimit = null;
-        if (!background &&
-            profile != null &&
-            (applied.width < encoding.width ||
-                applied.height < encoding.height)) {
-          _status =
-              'Текущий источник ограничивает поток до '
-              '${applied.width} × ${applied.height}';
-        } else {
-          _status = null;
-        }
-        _notify();
-      });
-
-  /// Снижает нагрузку на видеотракт только у активного сеанса просмотра.
-  void setViewerActive(bool active) {
-    if (_closed || _viewerActive == active) return;
-    _viewerActive = active;
-    final client = _client;
-    if (client is MediaDesktopClientSession) _scheduleViewerQuality(client);
+  Future<void> updateStreamProfile(StreamProfile? profile) async {
+    final quality = _quality;
+    if (quality == null) throw StateError('Settings require an active session');
+    final limited = await quality.select(profile);
+    if (!identical(quality, _quality)) return;
+    _status = limited == null ? null : DesktopStatus(DesktopEvent.sourceLimit, limit: limited);
     _notify();
   }
 
-  void _scheduleViewerQuality(MediaDesktopClientSession client) {
-    _backgroundDelay?.cancel();
-    _backgroundDelay = null;
-    if (!_shouldReduceQuality) {
-      unawaited(_adjustViewerQuality(client));
-    } else {
-      _backgroundDelay = Timer(const Duration(milliseconds: 450), () {
-        _backgroundDelay = null;
-        unawaited(_adjustViewerQuality(client));
-      });
-    }
+  /// Updates viewer focus without changing the quality of hosted sessions.
+  void setViewerActive(bool active) {
+    if (_closed || _viewerActive == active) return;
+    _viewerActive = active;
+    _syncFocus();
+    _notify();
   }
 
-  Future<void> _adjustViewerQuality(MediaDesktopClientSession client) =>
-      _qualityOperations.synchronized(() async {
-        if (_closed || !identical(_client, client)) return;
-        final background = _shouldReduceQuality;
-        final limit = _desiredAutomaticLimit;
-        if (background == identical(_backgroundClient, client) &&
-            (background || limit == _appliedAutomaticLimit)) {
-          return;
-        }
-        final encoding = _currentEncoding(client);
-        if (background) {
-          _backgroundClient = client;
-          _notify();
-        }
-        try {
-          await client.updateStreamProfile(
-            background ? _backgroundProfile(encoding) : encoding,
-          );
-          if (!background && identical(_client, client)) {
-            _backgroundClient = null;
-            _appliedAutomaticLimit = limit;
-            _notify();
-          }
-        } catch (error) {
-          if (!background && identical(_client, client)) {
-            _automaticFrameRate.reset(_appliedAutomaticLimit);
-          }
-          stderr.writeln(
-            'Не удалось автоматически изменить качество (${error.runtimeType})',
-          );
-        }
-      });
-
-  StreamProfile _backgroundProfile(StreamProfile encoding) {
-    return encodingProfileForDesktop(
-      (width: 1280, height: 720, fps: math.min(15, encoding.fps)),
-      (width: encoding.width, height: encoding.height),
-    );
-  }
-
-  StreamProfile _currentEncoding(MediaDesktopClientSession client) {
-    final profile = client.encodingProfile(_requestedStreamProfile);
-    final limit = _desiredAutomaticLimit;
-    return limit == null
-        ? profile
-        : (width: profile.width, height: profile.height, fps: limit);
-  }
-
-  void _observeViewerDiagnostics() {
-    final client = _client;
-    if (client is! MediaDesktopClientSession ||
-        !_viewerActive ||
-        _requestedStreamProfile != null ||
-        _backgroundClient != null) {
-      return;
-    }
-    final sample = client.streamDiagnostics.value;
-    if (sample == null || !_automaticFrameRate.observe(sample)) return;
-    unawaited(_adjustViewerQuality(client));
-  }
+  /// Applies focus and preferences together to the active viewer.
+  void _syncFocus() => _quality?.setFocus(active: _viewerActive, reduceWhenUnfocused: _reduceQualityWhenUnfocused);
 
   @override
   Future<void> startHosting() => _hostOperations.synchronized(() async {
     if (_closed || _host != null) return;
     final host = _platform.host;
     if (host == null) {
-      _status = 'На этой платформе доступен просмотр удалённого рабочего стола';
+      _status = const DesktopStatus(DesktopEvent.viewerOnly);
       _notify();
       return;
     }
     try {
       _host = await switch (host) {
-        LanDesktopPlatform() => host.startDiscoverableHosting(
-          approve: _approvePairing,
-          onInvitationChanged: _notify,
-        ),
+        DiscoverableHost() => host.startDiscoverableHosting(approve: _approvePairing, onInvitationChanged: _notify),
         _ => host.startHosting(automaticStreamProfile),
       };
       _status = null;
     } catch (error, stackTrace) {
-      _recordFailure('Не удалось запустить трансляцию', error, stackTrace);
+      _recordFailure(DesktopEvent.startFailed, error, stackTrace);
     }
     _notify();
   });
@@ -314,11 +224,7 @@ final class DesktopSessionController extends DesktopController {
     try {
       await _closeHost();
     } catch (error, stackTrace) {
-      _recordFailure(
-        'Не удалось корректно завершить трансляцию',
-        error,
-        stackTrace,
-      );
+      _recordFailure(DesktopEvent.stopFailed, error, stackTrace);
     }
     _notify();
   });
@@ -334,45 +240,23 @@ final class DesktopSessionController extends DesktopController {
     Future<bool> Function(String code)? confirm,
   }) => _connect(profile, (onClosed) {
     final parsed = PairingInvitation.parse(invitation);
-    final platform = _platform;
-    if (platform is LanDesktopPlatform) {
-      if (confirm == null) {
-        return platform.connect(
-          parsed,
-          profile: profile,
-          desktopSize: desktopSize,
-          displayMode: displayMode,
-          tcpOnly: tcpOnly,
-          lanOnly: lanOnly,
-          onClosed: onClosed,
-        );
-      }
+    final platform = _pairingGateway;
+    if (platform != null) {
       return platform.connectInvited(
         parsed,
-        profile: profile,
-        desktopSize: desktopSize,
-        displayMode: displayMode,
-        tcpOnly: tcpOnly,
-        lanOnly: lanOnly,
+        options: (profile: profile, desktopSize: desktopSize, displayMode: displayMode, tcpOnly: tcpOnly, lanOnly: lanOnly),
         confirm: confirm,
         onClosed: onClosed,
       );
     }
     if (tcpOnly || lanOnly) {
-      throw UnsupportedError(
-        tcpOnly
-            ? 'TCP-режим недоступен на этой платформе'
-            : 'Локальный маршрут недоступен на этой платформе',
-      );
+      throw UnsupportedError(tcpOnly ? 'TCP mode is unavailable on this platform' : 'Local routing is unavailable on this platform');
     }
-    return platform.connect(parsed, profile: profile, onClosed: onClosed);
+    return _platform.connect(parsed, profile: profile, onClosed: onClosed);
   });
 
   @override
-  bool isTrustedDiscovered(String address) => switch (_platform) {
-    final LanDesktopPlatform platform => platform.isTrustedDiscovered(address),
-    _ => false,
-  };
+  bool isTrustedDiscovered(String address) => _pairingGateway?.isTrustedDiscovered(address) ?? false;
 
   @override
   Future<void> connectDiscovered(
@@ -384,69 +268,54 @@ final class DesktopSessionController extends DesktopController {
     bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
   }) => _connect(profile, (onClosed) {
-    final platform = _platform;
-    if (platform is! LanDesktopPlatform) {
-      throw StateError('Подключение из списка недоступно');
+    final platform = _pairingGateway;
+    if (platform == null) {
+      throw StateError('Connecting through discovery is unavailable');
     }
     return platform.connectDiscovered(
       address,
-      profile: profile,
-      desktopSize: desktopSize,
-      displayMode: displayMode,
-      tcpOnly: tcpOnly,
-      lanOnly: lanOnly,
+      options: (profile: profile, desktopSize: desktopSize, displayMode: displayMode, tcpOnly: tcpOnly, lanOnly: lanOnly),
       confirm: confirm,
       onClosed: onClosed,
     );
   });
 
-  Future<void> _connect(
-    StreamProfile? profile,
-    Future<DesktopClientSession> Function(VoidCallback onClosed) open,
-  ) => _clientOperations.synchronized(() async {
-    if (_closed || _client != null) return;
-    _isConnecting = true;
-    _status = null;
-    _notify();
-    try {
-      await _openClient(open);
-      if (_client != null) _requestedStreamProfile = profile;
-      if (_client case final MediaDesktopClientSession client
-          when _shouldReduceQuality) {
-        _scheduleViewerQuality(client);
-      }
-    } catch (error, stackTrace) {
-      _recordFailure('Не удалось подключиться', error, stackTrace);
-    } finally {
-      _isConnecting = false;
-      _notify();
-    }
-  });
+  /// Runs one outgoing attempt and reports failure to observers.
+  Future<void> _connect(StreamProfile? profile, Future<DesktopClientSession> Function(VoidCallback onClosed) open) =>
+      _clientOperations.synchronized(() async {
+        if (_closed || _client != null) return;
+        _isConnecting = true;
+        _status = null;
+        _notify();
+        try {
+          await _openClient(open, profile);
+        } catch (error, stackTrace) {
+          _recordFailure(DesktopEvent.connectFailed, error, stackTrace);
+        } finally {
+          _isConnecting = false;
+          _notify();
+        }
+      });
 
   @override
   Future<void> disconnect() => _clientOperations.synchronized(() async {
     try {
       await _closeClient();
     } catch (error, stackTrace) {
-      _recordFailure('Не удалось корректно завершить сеанс', error, stackTrace);
+      _recordFailure(DesktopEvent.sessionFailed, error, stackTrace);
     }
   });
 
   @override
-  Future<void> setFullscreen(bool enabled) =>
-      _clientOperations.synchronized(() async {
-        if (_closed || (_client == null && enabled)) return;
-        try {
-          await _applyFullscreen(enabled);
-        } catch (error, stackTrace) {
-          _recordFailure(
-            'Не удалось изменить полноэкранный режим',
-            error,
-            stackTrace,
-          );
-        }
-        _notify();
-      });
+  Future<void> setFullscreen(bool enabled) => _clientOperations.synchronized(() async {
+    if (_closed || (_client == null && enabled)) return;
+    try {
+      await _applyFullscreen(enabled);
+    } catch (error, stackTrace) {
+      _recordFailure(DesktopEvent.fullscreenFailed, error, stackTrace);
+    }
+    _notify();
+  });
 
   @override
   Widget buildSurface() => _client?.buildSurface() ?? const SizedBox.shrink();
@@ -455,48 +324,42 @@ final class DesktopSessionController extends DesktopController {
   void pointerMove(double x, double y) => _client?.sendInput(MovePointer(x, y));
 
   @override
-  void pointerButton(int button, bool pressed, double x, double y) => _client
-      ?.sendInput(PointerButton(button: button, pressed: pressed, x: x, y: y));
+  void pointerButton(int button, bool pressed, double x, double y) =>
+      _client?.sendInput(PointerButton(button: button, pressed: pressed, x: x, y: y));
 
   @override
   void scroll(double dx, double dy) => _client?.sendInput(ScrollInput(dx, dy));
 
   @override
-  void key(int usbHidUsage, bool pressed) =>
-      _client?.sendInput(KeyboardInput(usbHidUsage, pressed: pressed));
+  void key(int usbHidUsage, bool pressed) => _client?.sendInput(KeyboardInput(usbHidUsage, pressed: pressed));
 
   @override
   void releaseInput() => _client?.sendInput(const ReleaseInput());
 
-  /// Завершает оба сеанса и закрывает сетевые ресурсы приложения
+  /// Stops both sessions and releases network resources.
   Future<void> shutdown() async {
     if (_closed) return;
     _closed = true;
     try {
-      await Future.wait([
-        _discovery.cancel(),
-        _clientOperations.synchronized(_closeClient),
-        _hostOperations.synchronized(_closeHost),
-      ]);
+      await Future.wait([_discovery.cancel(), _clientOperations.synchronized(_closeClient), _hostOperations.synchronized(_closeHost)]);
     } finally {
       await _platform.close();
     }
   }
 
-  Future<void> _openClient(
-    Future<DesktopClientSession> Function(VoidCallback onClosed) open,
-  ) async {
+  /// Adopts a new session unless shutdown started during negotiation.
+  Future<void> _openClient(Future<DesktopClientSession> Function(VoidCallback onClosed) open, StreamProfile? profile) async {
     DesktopClientSession? owner;
     final session = await open(() {
       unawaited(
         _clientOperations
             .synchronized(() async {
               if (owner == null || !identical(owner, _client)) return;
-              _status = 'Удалённый сеанс завершён';
+              _status = const DesktopStatus(DesktopEvent.sessionEnded);
               await _closeClient();
             })
             .catchError((Object error, StackTrace stackTrace) {
-              _recordFailure('Удалённый сеанс завершён', error, stackTrace);
+              _recordFailure(DesktopEvent.sessionEnded, error, stackTrace);
             }),
       );
     });
@@ -507,24 +370,23 @@ final class DesktopSessionController extends DesktopController {
     }
     _client = session;
     session.aspectRatioChanges.addListener(_notify);
-    if (session is MediaDesktopClientSession) {
-      session.media.setClipboardSyncEnabled(_clipboardSyncEnabled);
-      session.streamDiagnostics.addListener(_observeViewerDiagnostics);
+    if (session is StreamingSession) {
+      session.setClipboardSyncEnabled(_clipboardSyncEnabled);
+      _quality = ViewerQuality(session, profile, onChanged: _notify);
+      if (!_viewerActive) _syncFocus();
+    } else {
+      _lastProfile = profile;
     }
   }
 
+  /// Detaches observers and releases input before leaving fullscreen.
   Future<void> _closeClient() async {
     final session = _client;
     if (session == null) return;
     _client = null;
-    _backgroundDelay?.cancel();
-    _backgroundDelay = null;
-    _backgroundClient = null;
-    _automaticFrameRate.reset();
-    _appliedAutomaticLimit = null;
-    if (session is MediaDesktopClientSession) {
-      session.streamDiagnostics.removeListener(_observeViewerDiagnostics);
-    }
+    _lastProfile = requestedStreamProfile;
+    _quality?.close();
+    _quality = null;
     session.aspectRatioChanges.removeListener(_notify);
     session.sendInput(const ReleaseInput());
     _notify();
@@ -536,6 +398,7 @@ final class DesktopSessionController extends DesktopController {
     }
   }
 
+  /// Rejects pending approval and stops accepting viewers.
   Future<void> _closeHost() async {
     final host = _host;
     _host = null;
@@ -543,59 +406,44 @@ final class DesktopSessionController extends DesktopController {
     await host?.close();
   }
 
-  Future<bool> _approvePairing(LanPairingRequest request) async {
-    if (_closed || _host == null || _pairingDecision != null) return false;
+  /// Waits for a single decision and denies concurrent or expired requests.
+  Future<bool> _approvePairing(PairingRequest request) async {
+    if (_closed || _host == null || _pairing != null) return false;
     final decision = Completer<bool>();
-    _pairingDecision = decision;
-    _pairingRequest = request;
+    _pairing = (request: request, decision: decision);
     _notify();
     try {
-      return await decision.future.timeout(
-        const Duration(seconds: 45),
-        onTimeout: () => false,
-      );
+      return await decision.future.timeout(const Duration(seconds: 45), onTimeout: () => false);
     } finally {
-      _pairingDecision = null;
-      _pairingRequest = null;
+      _pairing = null;
       _notify();
     }
   }
 
+  /// Publishes the new mode only after the platform accepts it.
   Future<void> _applyFullscreen(bool enabled) async {
     if (_isFullscreen == enabled) return;
     await _fullscreen(enabled);
     _isFullscreen = enabled;
   }
 
+  /// Replaces the visible host snapshot.
   void _updateDevices(List<DiscoveredPeer> values) {
     _devices = values;
     _notify();
   }
 
-  void _discoveryFailed(Object error, StackTrace stackTrace) => _recordFailure(
-    'Обнаружение устройств недоступно. Можно подключиться по приглашению',
-    error,
-    stackTrace,
-  );
+  /// Reports discovery loss while keeping invitation access available.
+  void _discoveryFailed(Object error, StackTrace stackTrace) => _recordFailure(DesktopEvent.discoveryFailed, error, stackTrace);
 
-  void _recordFailure(String message, Object error, StackTrace stackTrace) {
-    _status = switch (error) {
-      PlatformException(:final message)
-          when error.code.startsWith('macos_host_') && message != null =>
-        message,
-      SignalException() => error.toString(),
-      LanPairingException(status: HttpStatus.notFound) => 'Обновите Punk Stream Hopper на удалённом ПК для сопряжения с подтверждением',
-      LanPairingException() => error.toString(),
-      FormatException() => error.message,
-      UnsupportedError(:final message) => message,
-      TimeoutException() => '$message. Устройство не ответило вовремя',
-      SocketException() => '$message. Проверьте сеть и запуск трансляции',
-      _ => message,
-    };
-    stderr.writeln('$message (${error.runtimeType})\n$stackTrace');
+  /// Retains the cause for localized feedback without exposing raw errors.
+  void _recordFailure(DesktopEvent event, Object error, StackTrace stackTrace) {
+    _status = DesktopStatus(event, error: error);
+    stderr.writeln('$event (${error.runtimeType})\n$stackTrace');
     _notify();
   }
 
+  /// Publishes state changes until shutdown begins.
   void _notify() {
     if (!_closed) notifyListeners();
   }

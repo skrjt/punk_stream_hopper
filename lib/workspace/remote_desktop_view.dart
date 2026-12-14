@@ -3,13 +3,15 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:stream_core/stream_core.dart';
 
-import '../desktop/stream_diagnostics.dart';
-import 'desktop_controller.dart';
+import '../desktop/desktop_controller.dart';
+import '../l10n/strings.dart';
 import 'remote_input_surface.dart';
 import 'stream_settings.dart';
 import 'workspace_panel.dart';
 
+/// Presents the remote desktop with windowed or fullscreen controls.
 class RemoteDesktopView extends StatelessWidget {
   const RemoteDesktopView({
     required this.controller,
@@ -20,10 +22,19 @@ class RemoteDesktopView extends StatelessWidget {
     super.key,
   });
 
+  /// Active session and input destination.
   final DesktopController controller;
+
+  /// Feedback associated with the current connection.
   final String? status;
+
+  /// Requests termination of the outgoing session.
   final VoidCallback onDisconnect;
+
+  /// Requests a change in window mode.
   final VoidCallback onFullscreen;
+
+  /// Stops incoming connections when hosting is active.
   final VoidCallback? onStopHosting;
 
   @override
@@ -42,6 +53,7 @@ class RemoteDesktopView extends StatelessWidget {
     );
   }
 
+  /// Overlays controls without shrinking the video area.
   Widget _buildFullscreen(BuildContext context) => Stack(
     fit: StackFit.expand,
     children: [
@@ -50,15 +62,12 @@ class RemoteDesktopView extends StatelessWidget {
         top: 0,
         left: 0,
         right: 0,
-        child: Center(
-          child: _FullscreenToolbar(
-            actions: _sessionActions(context, fullscreen: true),
-          ),
-        ),
+        child: Center(child: _FullscreenToolbar(actions: _sessionActions(context, fullscreen: true))),
       ),
     ],
   );
 
+  /// Places session controls alongside the video surface.
   Widget _buildWindowed(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -71,28 +80,19 @@ class RemoteDesktopView extends StatelessWidget {
       Expanded(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: _buildViewport(),
-          ),
+          child: ClipRRect(borderRadius: BorderRadius.circular(14), child: _buildViewport()),
         ),
       ),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-        child: Text(
-          'Щёлкните по кадру, чтобы передать клавиатуру. Ctrl+Shift+F12 вернёт её в приложение.',
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-        ),
+        child: Text(context.strings.keyboardHint, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
       ),
     ],
   );
 
+  /// Keeps video and pointer input in the same bounds.
   Widget _buildViewport({String? message}) {
-    final diagnostics = controller.showStreamDiagnostics
-        ? controller.streamDiagnostics
-        : null;
+    final diagnostics = controller.showStreamDiagnostics ? controller.streamDiagnostics : null;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -107,20 +107,15 @@ class RemoteDesktopView extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (message != null) ...[
-                    WorkspaceMessage(message: message),
-                    const SizedBox(height: 8),
-                  ],
+                  if (message != null) ...[WorkspaceMessage(message: message), const SizedBox(height: 8)],
                   if (diagnostics != null)
                     Align(
                       alignment: AlignmentDirectional.bottomEnd,
                       child: _DiagnosticsOverlay(
                         diagnostics: diagnostics,
                         controller: controller,
-                        backgroundQuality:
-                            controller.backgroundQualityRequested,
-                        automaticFrameRateLimit:
-                            controller.automaticFrameRateLimit,
+                        backgroundQuality: controller.backgroundQualityRequested,
+                        automaticFrameRateLimit: controller.automaticFrameRateLimit,
                       ),
                     ),
                 ],
@@ -131,14 +126,13 @@ class RemoteDesktopView extends StatelessWidget {
     );
   }
 
+  /// Presents the actions available in the active session.
   Widget _buildToolbar(BuildContext context) {
     final theme = Theme.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
-        border: Border(
-          bottom: BorderSide(color: theme.colorScheme.outlineVariant),
-        ),
+        border: Border(bottom: BorderSide(color: theme.colorScheme.outlineVariant)),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
@@ -146,13 +140,7 @@ class RemoteDesktopView extends StatelessWidget {
           children: [
             const Icon(Icons.circle, size: 9, color: Color(0xFF7BE0B5)),
             const SizedBox(width: 11),
-            const Expanded(
-              child: Text(
-                'Удалённый рабочий стол',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+            Expanded(child: Text(context.strings.remoteDesktop, maxLines: 1, overflow: TextOverflow.ellipsis)),
             ..._sessionActions(context, fullscreen: false),
           ],
         ),
@@ -160,31 +148,27 @@ class RemoteDesktopView extends StatelessWidget {
     );
   }
 
-  List<Widget> _sessionActions(
-    BuildContext context, {
-    required bool fullscreen,
-  }) => [
+  /// Commands shared by both window modes.
+  List<Widget> _sessionActions(BuildContext context, {required bool fullscreen}) => [
     if (controller.hostInvitation != null)
       TextButton.icon(
         onPressed: onStopHosting,
         icon: const Icon(Icons.stop_circle_outlined, size: 18),
-        label: const Text('Остановить приём'),
+        label: Text(context.strings.stopHosting),
       ),
     IconButton(
-      tooltip: 'Настройки стрима',
-      onPressed: () => unawaited(showStreamSettings(context, controller)),
+      tooltip: context.strings.streamSettings,
+      onPressed: () => unawaited(StreamSettingsDialog.show(context, controller)),
       icon: const Icon(Icons.settings_rounded),
     ),
     IconButton(
-      tooltip: fullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран',
+      tooltip: fullscreen ? context.strings.exitFullscreen : context.strings.fullscreen,
       onPressed: onFullscreen,
-      icon: Icon(
-        fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
-      ),
+      icon: Icon(fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded),
     ),
     const SizedBox(width: 6),
     IconButton(
-      tooltip: 'Завершить сеанс',
+      tooltip: context.strings.disconnect,
       color: Theme.of(context).colorScheme.error,
       onPressed: onDisconnect,
       icon: const Icon(Icons.link_off_rounded),
@@ -192,6 +176,7 @@ class RemoteDesktopView extends StatelessWidget {
   ];
 }
 
+/// Live stream statistics displayed over the remote image.
 class _DiagnosticsOverlay extends StatelessWidget {
   const _DiagnosticsOverlay({
     required this.diagnostics,
@@ -200,9 +185,16 @@ class _DiagnosticsOverlay extends StatelessWidget {
     required this.automaticFrameRateLimit,
   });
 
+  /// Latest received network and video measurements.
   final ValueListenable<StreamDiagnostics?> diagnostics;
+
+  /// Source of requested quality and actual geometry.
   final DesktopController controller;
+
+  /// Whether reduced background quality is requested.
   final bool backgroundQuality;
+
+  /// Automatic frame rate ceiling in FPS.
   final int? automaticFrameRateLimit;
 
   @override
@@ -224,107 +216,86 @@ class _DiagnosticsOverlay extends StatelessWidget {
         freezeCount: freezes,
         codec: codec,
         packetLossPercent: loss,
+        frameDeliveryMs: delivery,
+        receiverProcessingMs: processing,
         roundTripMs: roundTrip,
-        stalled: stalled,
+        stalled: _,
         host: host,
         candidateProtocol: protocol,
       ) = sample;
+      final strings = context.strings;
+      String decimal(double value) =>
+          strings.localeName == 'ru' ? value.toStringAsFixed(1).replaceFirst('.', ',') : value.toStringAsFixed(1);
       final video = [
         if (width != null && height != null) '$width × $height',
         if (fps != null) '${fps.toStringAsFixed(0)} FPS',
-        if (bitrate != null) '${_decimal(bitrate)} Мбит/с',
+        if (bitrate != null) strings.bitrate(decimal(bitrate)),
         ?codec,
       ];
       final desktop = controller.actualDesktopSize;
       final requested = controller.requestedDesktopSize;
       final target = controller.targetStreamProfile;
       final geometry = [
-        if (desktop != null)
-          'Рабочий стол ${desktop.width} × ${desktop.height}',
-        if (requested != null && requested != desktop)
-          'Запрошен стол ${requested.width} × ${requested.height}',
-        if (target != null) 'Цель видео ${target.width} × ${target.height}',
+        if (desktop != null) strings.desktopSize(desktop.width, desktop.height),
+        if (requested != null && requested != desktop) strings.requestedSize(requested.width, requested.height),
+        if (target != null) strings.targetSize(target.width, target.height),
       ];
+      final directVideo = protocol == 'tcp-direct';
+      final latencyLabel = directVideo ? strings.controlLatency : strings.networkLatency;
       final network = [
-        ?protocol,
-        if (jitter != null) 'Джиттер ${_decimal(jitter)} мс',
-        if (loss != null) 'Потери ${_decimal(loss)}%',
-        if (roundTrip != null) 'RTT ${roundTrip.toStringAsFixed(0)} мс',
+        if (protocol != null) directVideo ? 'TCP-DIRECT' : protocol,
+        if (roundTrip != null) strings.roundTrip(latencyLabel, decimal(roundTrip)),
+        if (jitter != null) strings.jitter(decimal(jitter)),
+        if (loss != null) strings.loss(decimal(loss)),
       ];
       final playback = [
-        if (backgroundQuality) 'Фоновый режим · до 15 FPS',
-        if (automaticFrameRateLimit case final limit? when !backgroundQuality)
-          'Авто · до $limit FPS',
-        if (jitterBuffer != null) 'Буфер ${_decimal(jitterBuffer)} мс',
-        if (droppedFrames != null && droppedFrames > 0)
-          'Пропущено кадров: $droppedFrames',
+        if (backgroundQuality) strings.backgroundMode,
+        if (automaticFrameRateLimit case final limit? when !backgroundQuality) strings.autoLimit(limit),
+        if (jitterBuffer != null) strings.buffer(decimal(jitterBuffer)),
+        if (droppedFrames != null && droppedFrames > 0) strings.droppedCount(droppedFrames),
       ];
       final decode = [
-        if (decodeTime != null) 'Декодирование ${_decimal(decodeTime)} мс/кадр',
+        if (decodeTime != null) strings.decode(decimal(decodeTime)),
         ?decoder,
-        if (keyFrames != null && keyFrames > 0) 'Ключевых кадров: $keyFrames',
-        if (freezes != null && freezes > 0) 'Пауз: $freezes',
+        if (keyFrames != null && keyFrames > 0) strings.keyFrameCount(keyFrames),
+        if (freezes != null && freezes > 0) strings.freezeCount(freezes),
       ];
+      final health = StreamHealth.assess(sample);
       final hostVideo = <String>[];
       final hostLink = <String>[];
       if (host != null) {
         if (host.captureFps case final fps?) {
-          hostVideo.add('Захват ${fps.toStringAsFixed(0)} FPS');
+          hostVideo.add(strings.capture(fps.toStringAsFixed(0)));
         }
         if (host.encodedFps case final fps?) {
-          hostVideo.add('Кодирование ${fps.toStringAsFixed(0)} FPS');
+          hostVideo.add(strings.encode(fps.toStringAsFixed(0)));
         }
         if (host.averageEncodeMs case final delay?) {
-          hostVideo.add('${_decimal(delay)} мс/кадр');
+          hostVideo.add(strings.encodeTime(decimal(delay)));
         }
         if (host.encoderImplementation case final name?) {
           hostVideo.add(name);
         }
         if (host.availableOutgoingMbps case final capacity?) {
-          hostLink.add('Оценка канала ${_decimal(capacity)} Мбит/с');
+          hostLink.add(strings.capacity(decimal(capacity)));
         }
-        if (host.qualityLimitationReason case 'bandwidth') {
-          hostLink.add('Поток ограничен сетью');
-        } else if (host.qualityLimitationReason case 'cpu') {
-          hostLink.add('Поток ограничен нагрузкой хоста');
+        if (host.qualityLimitationReason == 'bandwidth' && health != StreamHealth.bandwidthLimited) {
+          hostLink.add(strings.bandwidthLimited);
+        } else if (host.qualityLimitationReason == 'cpu' && health != StreamHealth.cpuLimited) {
+          hostLink.add(strings.cpuLimited);
         }
-      }
-      final warning = switch ((stalled, loss, jitter, roundTrip)) {
-        (true, _, _, _) => 'Задержка кадров',
-        (_, final loss?, _, _) when loss >= 2 => 'Высокие потери пакетов',
-        (_, _, _, final roundTrip?) when roundTrip >= 150 =>
-          'Высокая задержка сети',
-        (_, _, final jitter?, _)
-            when jitter >= 30 && (droppedFrames ?? 0) > 0 =>
-          'Высокий джиттер',
-        _ => null,
-      };
-      if (video.isEmpty &&
-          geometry.isEmpty &&
-          network.isEmpty &&
-          playback.isEmpty &&
-          decode.isEmpty &&
-          hostVideo.isEmpty &&
-          hostLink.isEmpty &&
-          warning == null) {
-        return const SizedBox.shrink();
       }
 
       final theme = Theme.of(context);
       return Semantics(
         container: true,
-        label: 'Статистика стрима',
+        label: context.strings.streamStatistics,
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surface.withValues(alpha: 0.9),
-            borderRadius: BorderRadius.circular(10),
-          ),
+          decoration: BoxDecoration(color: theme.colorScheme.surface.withValues(alpha: 0.9), borderRadius: BorderRadius.circular(10)),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: DefaultTextStyle(
-              style: theme.textTheme.labelSmall!.copyWith(
-                color: theme.colorScheme.onSurface,
-              ),
+              style: theme.textTheme.labelSmall!.copyWith(color: theme.colorScheme.onSurface),
               textAlign: TextAlign.end,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -333,15 +304,13 @@ class _DiagnosticsOverlay extends StatelessWidget {
                   if (video.isNotEmpty) Text(video.join(' · ')),
                   if (geometry.isNotEmpty) Text(geometry.join(' · ')),
                   if (network.isNotEmpty) Text(network.join(' · ')),
+                  if (delivery != null) Text(strings.delivery(decimal(delivery))),
+                  if (processing != null) Text(strings.processing(decimal(processing))),
                   if (playback.isNotEmpty) Text(playback.join(' · ')),
                   if (decode.isNotEmpty) Text(decode.join(' · ')),
                   if (hostVideo.isNotEmpty) Text(hostVideo.join(' · ')),
                   if (hostLink.isNotEmpty) Text(hostLink.join(' · ')),
-                  if (warning != null)
-                    Text(
-                      warning,
-                      style: TextStyle(color: theme.colorScheme.error),
-                    ),
+                  _StreamQualityIndicator(health: health, latencyLabel: latencyLabel),
                 ],
               ),
             ),
@@ -350,21 +319,73 @@ class _DiagnosticsOverlay extends StatelessWidget {
       );
     },
   );
-
-  static String _decimal(double value) =>
-      value.toStringAsFixed(1).replaceFirst('.', ',');
 }
 
+/// Shows the playback rating and the strongest symptom behind it.
+class _StreamQualityIndicator extends StatelessWidget {
+  const _StreamQualityIndicator({required this.health, required this.latencyLabel});
+
+  /// Playback assessment for the current interval.
+  final StreamHealth health;
+
+  /// Identifies the connection used for round-trip measurements.
+  final String latencyLabel;
+
+  /// Explanation shown beside a reduced rating.
+  String? _reason(BuildContext context) => switch (health) {
+    StreamHealth.insufficient || StreamHealth.healthy => null,
+    StreamHealth.stalled => context.strings.stalled,
+    StreamHealth.frozen => context.strings.frozen,
+    StreamHealth.severeLoss => context.strings.severeLoss,
+    StreamHealth.highLatency || StreamHealth.elevatedLatency => latencyLabel,
+    StreamHealth.unstablePlayback => context.strings.unstablePlayback,
+    StreamHealth.excessiveBuffering || StreamHealth.buffering => context.strings.buffering,
+    StreamHealth.videoDelay || StreamHealth.severeVideoDelay => context.strings.slowFrames,
+    StreamHealth.packetLoss => context.strings.packetLoss,
+    StreamHealth.jitter => context.strings.elevatedJitter,
+    StreamHealth.droppedFrames => context.strings.droppedFrames,
+    StreamHealth.bandwidthLimited => context.strings.bandwidthLimited,
+    StreamHealth.cpuLimited => context.strings.cpuLimited,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color) = switch (health.quality) {
+      StreamQuality.excellent => (context.strings.excellent, const Color(0xFF75E699)),
+      StreamQuality.fair => (context.strings.fair, const Color(0xFFFFE066)),
+      StreamQuality.poor => (context.strings.poor, const Color(0xFFFF7575)),
+      null => (context.strings.insufficient, Theme.of(context).colorScheme.onSurfaceVariant),
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(context.strings.streamQuality),
+        Flexible(
+          child: Text(
+            label,
+            style: TextStyle(color: color, fontWeight: FontWeight.w700),
+          ),
+        ),
+        if (_reason(context) case final reason?) Flexible(child: Text(' · $reason')),
+      ],
+    );
+  }
+}
+
+/// Controls revealed at the upper edge of fullscreen video.
 class _FullscreenToolbar extends StatefulWidget {
   const _FullscreenToolbar({required this.actions});
 
+  /// Available session actions.
   final List<Widget> actions;
 
   @override
   State<_FullscreenToolbar> createState() => _FullscreenToolbarState();
 }
 
+/// Tracks pointer access to the fullscreen controls.
 class _FullscreenToolbarState extends State<_FullscreenToolbar> {
+  /// Whether the toolbar is visible.
   bool _isOpen = false;
 
   @override
@@ -378,7 +399,7 @@ class _FullscreenToolbarState extends State<_FullscreenToolbar> {
       child: _isOpen
           ? Row(mainAxisSize: MainAxisSize.min, children: widget.actions)
           : IconButton(
-              tooltip: 'Показать панель сеанса',
+              tooltip: context.strings.showToolbar,
               constraints: const BoxConstraints.tightFor(width: 46, height: 28),
               padding: EdgeInsets.zero,
               onPressed: () => setState(() => _isOpen = true),

@@ -1,9 +1,10 @@
 import Cocoa
 import FlutterMacOS
-import punk_macos
 
+/// Launches the application or the virtual display helper.
 @main
 class AppDelegate: FlutterAppDelegate {
+  /// Handles helper requests before starting AppKit.
   static func main() {
     if PunkVirtualDisplayHelper.runIfRequested() { return }
     _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)

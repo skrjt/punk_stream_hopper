@@ -1,0 +1,174 @@
+part of 'lan_pairing.dart';
+
+/// Requests access from a new or previously trusted host.
+abstract final class LanPairingClient {
+  /// Obtains a single-use invitation using a code or existing trust.
+  static Future<PairingInvitation> request({
+    required String address,
+    required int port,
+    required String name,
+    required String deviceId,
+    required Future<bool> Function(String code) confirm,
+    LanTrustedPeer? trustedPeer,
+    PairingInvitation? manualInvitation,
+    required Future<void> Function(LanTrustedPeer) saveTrusted,
+  }) async {
+    final endpoint = _pairingEndpoint(address, port);
+    if (manualInvitation != null && (manualInvitation.endpoint.host != endpoint.host || manualInvitation.endpoint.port != endpoint.port)) {
+      throw const FormatException('The invitation specifies another address or port');
+    }
+    final viewer = (id: _PairingMessage.validId(deviceId), name: _PairingMessage.validName(name));
+    final client = HttpClient()..connectionTimeout = _ioTimeout;
+    client.findProxy = (_) => 'DIRECT';
+    try {
+      if (trustedPeer != null) {
+        return await _requestTrusted(client, endpoint, viewer.id, trustedPeer);
+      }
+      return await _requestFirst(client, endpoint, viewer, confirm, saveTrusted, manualInvitation);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Pairs with a new host using a code confirmed on both devices.
+  static Future<PairingInvitation> _requestFirst(
+    HttpClient client,
+    Uri endpoint,
+    _Identity viewer,
+    Future<bool> Function(String code) confirm,
+    Future<void> Function(LanTrustedPeer) saveTrusted,
+    PairingInvitation? manualInvitation,
+  ) async {
+    final keyPair = await _PairingCrypto.keyExchange.newKeyPair();
+    try {
+      final viewerKey = (await keyPair.extractPublicKey()).bytes;
+      final commitment = _PairingMessage.encode((await _PairingCrypto.sha256.hash(viewerKey)).bytes);
+      final manualProof = manualInvitation?.sign(role: 'pair', nonce: commitment, description: _PairingCrypto.manualDescription(viewer));
+      final start = await _post(client, endpoint, {
+        'step': 'start',
+        'deviceId': viewer.id,
+        'name': viewer.name,
+        'commitment': commitment,
+        if (manualProof != null) 'manualProof': manualProof,
+      }).timeout(_ioTimeout);
+      final id = _PairingMessage.validId(start['id']);
+      final host = (id: _PairingMessage.validId(start['deviceId']), name: _PairingMessage.validName(start['name']));
+      if (host.id == viewer.id) {
+        throw const LanPairingException(HttpStatus.forbidden);
+      }
+      final hostKey = _PairingMessage.decode(start['publicKey'], length: 32);
+      final keys = await _PairingCrypto.deriveKeys(
+        keyPair: keyPair,
+        remoteKey: hostKey,
+        viewerKey: viewerKey,
+        hostKey: hostKey,
+        id: id,
+        viewer: viewer,
+        host: host,
+        manualProof: manualProof,
+      );
+      try {
+        final confirmed = await confirm(keys.code).timeout(_commitTimeout - _ioTimeout, onTimeout: () => false);
+        final proof = await _PairingCrypto.firstProof(keys, confirm: confirmed);
+        final request = {
+          'step': confirmed ? 'finish' : 'cancel',
+          'id': id,
+          'publicKey': _PairingMessage.encode(viewerKey),
+          'proof': _PairingMessage.encode(proof.bytes),
+        };
+        if (!confirmed) {
+          await _cancelFirst(client, endpoint, request);
+          throw const LanPairingException(HttpStatus.forbidden);
+        }
+        final finish = await _post(client, endpoint, request).timeout(_approvalTimeout + _ioTimeout);
+        final invitation = await _PairingCrypto.decryptInvitation(finish, keys.invitationKey, keys.transcript, endpoint);
+        await saveTrusted((id: host.id, name: host.name, key: keys.trustKey));
+        return invitation;
+      } finally {
+        keys.invitationKey.destroy();
+        keys.confirmationKey.destroy();
+      }
+    } finally {
+      keyPair.destroy();
+    }
+  }
+
+  /// Notifies the host that the viewer abandoned the attempt.
+  static Future<void> _cancelFirst(HttpClient client, Uri endpoint, Map<String, Object> request) async {
+    try {
+      await _post(client, endpoint, request).timeout(_ioTimeout);
+    } on Object catch (error) {
+      if (error is! LanPairingException && error is! TimeoutException && error is! IOException && error is! FormatException) {
+        rethrow;
+      }
+      // The host expires the request if cancellation fails to arrive.
+    }
+  }
+
+  /// Authenticates both trusted peers and opens the returned invitation.
+  static Future<PairingInvitation> _requestTrusted(HttpClient client, Uri endpoint, String viewerId, LanTrustedPeer peer) async {
+    final hostId = _PairingMessage.validId(peer.id);
+    if (viewerId == hostId || !PeerIdentity.isValidKey(peer.key)) {
+      throw const LanPairingException(HttpStatus.forbidden);
+    }
+    final key = List<int>.of(peer.key);
+    final viewerNonce = _PairingMessage.nonce();
+    final startProof = await _PairingCrypto.trustedProof(key, _PairingCrypto.trustedTranscript('start', viewerId, hostId, viewerNonce));
+    final start = await _post(client, endpoint, {
+      'step': 'trustedStart',
+      'deviceId': viewerId,
+      'hostId': hostId,
+      'viewerNonce': viewerNonce,
+      'proof': _PairingMessage.encode(startProof.bytes),
+    }).timeout(_ioTimeout);
+    final hostNonce = _PairingMessage.validId(start['hostNonce']);
+    final expected = await _PairingCrypto.trustedProof(
+      key,
+      _PairingCrypto.trustedTranscript('challenge', viewerId, hostId, viewerNonce, hostNonce),
+    );
+    if (!_PairingCrypto.matches(expected.bytes, _PairingMessage.decode(start['proof'], length: 32))) {
+      throw const LanPairingException(HttpStatus.forbidden);
+    }
+
+    final proof = await _PairingCrypto.trustedProof(
+      key,
+      _PairingCrypto.trustedTranscript('finish', viewerId, hostId, viewerNonce, hostNonce),
+    );
+    final result = await _post(client, endpoint, {
+      'step': 'trustedFinish',
+      'deviceId': viewerId,
+      'hostId': hostId,
+      'viewerNonce': viewerNonce,
+      'hostNonce': hostNonce,
+      'proof': _PairingMessage.encode(proof.bytes),
+    }).timeout(_ioTimeout);
+    final transcript = _PairingCrypto.trustedTranscript('invitation', viewerId, hostId, viewerNonce, hostNonce);
+    final invitationKey = await _PairingCrypto.trustedInvitationKey(key, transcript);
+    try {
+      return await _PairingCrypto.decryptInvitation(result, invitationKey, transcript, endpoint);
+    } finally {
+      invitationKey.destroy();
+    }
+  }
+
+  /// Sends one pairing request and rejects unsuccessful responses.
+  static Future<Map<String, Object?>> _post(HttpClient client, Uri endpoint, Map<String, Object> body) async {
+    final request = await client.postUrl(endpoint);
+    request.followRedirects = false;
+    request.headers.contentType = ContentType.json;
+    request.write(jsonEncode({'version': _version, ...body}));
+    final response = await request.close();
+    if (response.statusCode != HttpStatus.ok) {
+      throw LanPairingException(response.statusCode);
+    }
+    return _PairingMessage.readObject(response);
+  }
+
+  /// Builds a local endpoint for pairing requests.
+  static Uri _pairingEndpoint(String address, int port) {
+    if (!LocalIpv4.accepts(address) || port < 1 || port > 65535) {
+      throw const FormatException('A local IPv4 host address is required');
+    }
+    return Uri(scheme: 'http', host: address, port: port, path: LanPairingHost.path);
+  }
+}

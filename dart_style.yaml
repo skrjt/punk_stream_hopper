@@ -1,0 +1,14 @@
+formatter:
+  page_width: 140
+
+analyzer:
+  exclude:
+    - "**/generated/**"
+    - "**/*.g.dart"
+
+linter:
+  rules:
+    directives_ordering: true
+    sort_constructors_first: true
+    sort_unnamed_constructors_first: true
+    use_super_parameters: true

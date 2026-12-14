@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/strings.dart';
 import 'workspace_panel.dart';
 
+/// Incoming connection controls for the local computer.
 class HostingPanel extends StatelessWidget {
   const HostingPanel({
     required this.isHosting,
@@ -11,31 +13,36 @@ class HostingPanel extends StatelessWidget {
     super.key,
   });
 
+  /// Whether viewers may connect.
   final bool isHosting;
+
+  /// Whether a pending command disables hosting changes.
   final bool isBusy;
+
+  /// Requests a change in broadcast state.
   final VoidCallback onToggleHosting;
+
+  /// Opens the active invitation.
   final VoidCallback onOpenInvitation;
 
   @override
   Widget build(BuildContext context) => WorkspacePanel(
     icon: Icons.screen_share_outlined,
-    title: 'Разрешить подключения к этому ПК',
-    subtitle: isHosting
-        ? 'Подтверждайте запросы от устройств в локальной сети.'
-        : 'Включите приём, чтобы другие устройства могли запросить доступ.',
+    title: context.strings.allowConnections,
+    subtitle: isHosting ? context.strings.confirmRequests : context.strings.enableRequests,
     children: [
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         value: isHosting,
         onChanged: isBusy ? null : (_) => onToggleHosting(),
-        title: Text(isHosting ? 'Остановить приём' : 'Включить приём'),
+        title: Text(isHosting ? context.strings.stopHosting : context.strings.startHosting),
       ),
       if (isHosting) ...[
         const SizedBox(height: 12),
         FilledButton.tonalIcon(
           onPressed: isBusy ? null : onOpenInvitation,
           icon: const Icon(Icons.key_rounded, size: 18),
-          label: const Text('Показать приглашение'),
+          label: Text(context.strings.showInvitation),
         ),
       ],
     ],

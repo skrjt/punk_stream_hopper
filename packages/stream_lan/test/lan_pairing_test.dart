@@ -8,16 +8,16 @@ import 'package:stream_lan/stream_lan.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('LAN-сопряжение', () {
-    test('После подтверждения возвращает зашифрованное приглашение', () async {
+  group('$LanPairingHost', () {
+    test('Returns an encrypted invitation after approval', () async {
       String? viewerCode;
-      final host = await _open((request) async {
-        expect(request.name, 'Рабочий компьютер');
+      final host = await _Pairing.open((request) async {
+        expect(request.name, 'Work computer');
         expect(request.code, viewerCode);
         return true;
       });
 
-      final invitation = await _request(
+      final invitation = await _Pairing.request(
         host.invitation.endpoint.port,
         confirm: (code) async {
           expect(code, matches(r'^\d{6}$'));
@@ -29,147 +29,114 @@ void main() {
       expect(invitation.code, host.invitation.code);
     });
 
-    test(
-      'Вставленное приглашение подтверждает сопряжение, а не сеанс',
-      () async {
-        String? viewerCode;
-        final host = await _open((request) async {
-          expect(request.code, viewerCode);
+    test('A pasted invitation authenticates pairing before a session', () async {
+      String? viewerCode;
+      final host = await _Pairing.open((request) async {
+        expect(request.code, viewerCode);
+        return true;
+      });
+      final invitation = await _Pairing.request(
+        host.invitation.endpoint.port,
+        manualInvitation: host.manualInvitation,
+        confirm: (code) async {
+          viewerCode = code;
           return true;
-        });
-        final invitation = await _request(
-          host.invitation.endpoint.port,
-          manualInvitation: host.manualInvitation,
-          confirm: (code) async {
-            viewerCode = code;
-            return true;
-          },
-        );
+        },
+      );
 
-        expect(viewerCode, matches(r'^\d{6}$'));
-        expect(invitation.code, host.invitation.code);
-        expect(invitation.code, isNot(host.manualInvitation.code));
-      },
-    );
+      expect(viewerCode, matches(r'^\d{6}$'));
+      expect(invitation.code, host.invitation.code);
+      expect(invitation.code, isNot(host.manualInvitation.code));
+    });
 
-    test('Неверное приглашение не открывает подтверждение на хосте', () async {
+    test('Invalid invitations leave the host prompt closed', () async {
       var prompts = 0;
-      final host = await _open((_) async {
+      final host = await _Pairing.open((_) async {
         prompts++;
         return true;
       });
       final port = host.invitation.endpoint.port;
 
       await expectLater(
-        _request(
-          port,
-          manualInvitation: host.invitation,
-          confirm: (_) => fail('Неверное приглашение не должно показывать код'),
-        ),
-        throwsA(_failure(HttpStatus.forbidden)),
+        _Pairing.request(port, manualInvitation: host.invitation, confirm: (_) => fail('Invalid invitations must never show a code')),
+        throwsA(_Pairing.failure(HttpStatus.forbidden)),
       );
       expect(prompts, 0);
 
-      final invitation = await _request(
-        port,
-        manualInvitation: host.manualInvitation,
-      );
+      final invitation = await _Pairing.request(port, manualInvitation: host.manualInvitation);
       expect(invitation.code, host.invitation.code);
       expect(prompts, 1);
     });
 
-    test('Приглашение проверяется для выбранного адреса и порта', () async {
-      final host = await _open((_) => fail('Запрос к хосту не должен дойти'));
+    test('Checks the invitation against the selected address and port', () async {
+      final host = await _Pairing.open((_) => fail('Unexpected host request'));
       final port = host.invitation.endpoint.port;
       final url = Uri.parse(host.manualInvitation.code);
 
-      for (final other in [
-        url.replace(host: '127.0.0.2'),
-        url.replace(port: port == 65535 ? port - 1 : port + 1),
-      ]) {
-        await expectLater(
-          _request(port, manualInvitation: PairingInvitation.parse('$other')),
-          throwsFormatException,
-        );
+      for (final other in [url.replace(host: '127.0.0.2'), url.replace(port: port == 65535 ? port - 1 : port + 1)]) {
+        await expectLater(_Pairing.request(port, manualInvitation: PairingInvitation.parse('$other')), throwsFormatException);
       }
     });
 
-    test('Удаление доказательства приглашения срывает сопряжение', () async {
-      final host = await _open((_) => fail('Диалог был показан'));
-      final endpoint = host.invitation.endpoint.replace(
-        path: LanPairingHost.path,
-      );
+    test('Removing the invitation proof prevents pairing', () async {
+      final host = await _Pairing.open((_) => fail('Unexpected prompt'));
+      final endpoint = host.invitation.endpoint.replace(path: LanPairingHost.path);
       final relay = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => relay.close(force: true));
       relay.listen((request) async {
-        final message = jsonDecode(
-          await utf8.decoder.bind(request).join(),
-        ) as Map<String, Object?>;
+        final message = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, Object?>;
         if (message['step'] == 'start') {
           expect(message.remove('manualProof'), isA<String>());
         }
-        final (:status, :body) = await _post(endpoint, message);
+        final (:status, :body) = await _Pairing.post(endpoint, message);
         request.response.statusCode = status;
         request.response.write(body);
         await request.response.close();
       });
 
-      final url = Uri.parse(host.manualInvitation.code)
-          .replace(port: relay.port);
+      final url = Uri.parse(host.manualInvitation.code).replace(port: relay.port);
       await expectLater(
-        _request(relay.port, manualInvitation: PairingInvitation.parse('$url')),
-        throwsA(_failure(HttpStatus.forbidden)),
+        _Pairing.request(relay.port, manualInvitation: PairingInvitation.parse('$url')),
+        throwsA(_Pairing.failure(HttpStatus.forbidden)),
       );
     });
 
-    test('Отказ хоста завершает запрос и позволяет повторить его', () async {
+    test('Host rejection ends the request and permits retry', () async {
       var allowed = false;
-      final host = await _open((_) async => allowed);
+      final host = await _Pairing.open((_) async => allowed);
       final port = host.invitation.endpoint.port;
-      await expectLater(
-        _request(port),
-        throwsA(_failure(HttpStatus.forbidden)),
-      );
+      await expectLater(_Pairing.request(port), throwsA(_Pairing.failure(HttpStatus.forbidden)));
 
       allowed = true;
-      expect((await _request(port)).code, host.invitation.code);
+      expect((await _Pairing.request(port)).code, host.invitation.code);
     });
 
-    test(
-      'Показывает хосту только один запрос в ожидании подтверждения',
-      () async {
-        final incoming = Completer<void>();
-        final decision = Completer<bool>();
-        final host = await _open((_) {
-          incoming.complete();
-          return decision.future;
-        });
-        final port = host.invitation.endpoint.port;
-        final first = _request(port);
-        await incoming.future;
-        try {
-          await expectLater(
-            _request(port),
-            throwsA(_failure(HttpStatus.conflict)),
-          );
-        } finally {
-          decision.complete(true);
-        }
-        expect((await first).code, host.invitation.code);
-      },
-    );
-
-    test('Закрытие хоста отменяет запрос с открытым подтверждением', () async {
+    test('Shows only one pending request to the host', () async {
       final incoming = Completer<void>();
       final decision = Completer<bool>();
-      final host = await _open((_) {
+      final host = await _Pairing.open((_) {
         incoming.complete();
         return decision.future;
       });
-      final first = expectLater(
-        _request(host.invitation.endpoint.port),
-        throwsA(_failure(HttpStatus.serviceUnavailable)),
-      );
+      final port = host.invitation.endpoint.port;
+      final first = _Pairing.request(port);
+      await incoming.future;
+      try {
+        await expectLater(_Pairing.request(port), throwsA(_Pairing.failure(HttpStatus.conflict)));
+      } finally {
+        decision.complete(true);
+      }
+      expect((await first).code, host.invitation.code);
+    });
+
+    test('Closing the host cancels a pending approval', () async {
+      final incoming = Completer<void>();
+      final decision = Completer<bool>();
+      final host = await _Pairing.open((_) {
+        incoming.complete();
+        return decision.future;
+      });
+      final first = expectLater(_Pairing.request(host.invitation.endpoint.port), throwsA(_Pairing.failure(HttpStatus.serviceUnavailable)));
       await incoming.future;
       await host.pairing.close();
 
@@ -177,330 +144,261 @@ void main() {
       decision.complete(true);
     });
 
-    test('Не открывает диалог, когда доступ к хосту выключен', () async {
-      final host = await _open((_) {
-        fail('Диалог был показан');
+    test('Skips prompts while hosting is disabled', () async {
+      final host = await _Pairing.open((_) {
+        fail('Unexpected prompt');
       }, isAvailable: () => false);
 
-      await expectLater(
-        _request(host.invitation.endpoint.port),
-        throwsA(_failure(HttpStatus.serviceUnavailable)),
-      );
+      await expectLater(_Pairing.request(host.invitation.endpoint.port), throwsA(_Pairing.failure(HttpStatus.serviceUnavailable)));
     });
 
-    test('Требует доказательство владения закрытым ключом зрителя', () async {
-      final host = await _open((_) {
-        fail('Диалог был показан');
+    test('Requires proof of the viewer private key', () async {
+      final host = await _Pairing.open((_) {
+        fail('Unexpected prompt');
       });
       final viewer = await X25519().newKeyPair();
       addTearDown(viewer.destroy);
       final publicKey = await viewer.extractPublicKey();
       final commitment = await Sha256().hash(publicKey.bytes);
 
-      final endpoint = host.invitation.endpoint.replace(
-        path: LanPairingHost.path,
-      );
-      final (:status, :body) = await _post(endpoint, {
+      final endpoint = host.invitation.endpoint.replace(path: LanPairingHost.path);
+      final (:status, :body) = await _Pairing.post(endpoint, {
         'version': 2,
         'step': 'start',
-        'deviceId': _viewerId,
+        'deviceId': _Pairing.viewerId,
         'name': 'PC',
-        'commitment': _bytes(commitment.bytes),
+        'commitment': _Pairing.bytes(commitment.bytes),
       });
       expect(status, HttpStatus.ok);
 
-      final finish = await _post(endpoint, {
+      final finish = await _Pairing.post(endpoint, {
         'version': 2,
         'step': 'finish',
         'id': (jsonDecode(body) as Map)['id'],
-        'publicKey': _bytes(publicKey.bytes),
-        'proof': _bytes(List.filled(32, 0)),
+        'publicKey': _Pairing.bytes(publicKey.bytes),
+        'proof': _Pairing.bytes(List.filled(32, 0)),
       });
       expect(finish.status, HttpStatus.forbidden);
       expect(finish.body, isEmpty);
     });
 
-    test('Зритель отклоняет подмену зашифрованного приглашения', () async {
+    test('The viewer rejects a modified encrypted invitation', () async {
       var approvals = 0;
-      final host = await _open((_) async {
+      final host = await _Pairing.open((_) async {
         approvals++;
         return true;
       });
-      final endpoint = host.invitation.endpoint.replace(
-        path: LanPairingHost.path,
-      );
+      final endpoint = host.invitation.endpoint.replace(path: LanPairingHost.path);
       final relay = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => relay.close(force: true));
       relay.listen((request) async {
-        final message = jsonDecode(
-          await utf8.decoder.bind(request).join(),
-        ) as Map<String, Object?>;
-        final (:status, :body) = await _post(endpoint, message);
+        final message = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, Object?>;
+        final (:status, :body) = await _Pairing.post(endpoint, message);
         final result = jsonDecode(body) as Map<String, Object?>;
         if (message['step'] == 'finish') {
           expect(body, isNot(contains(host.invitation.code)));
           final ciphertext = result['ciphertext'] as String;
           final bytes = base64Url.decode(base64Url.normalize(ciphertext));
           bytes[0] ^= 1;
-          result['ciphertext'] = _bytes(bytes);
+          result['ciphertext'] = _Pairing.bytes(bytes);
         }
         request.response.statusCode = status;
         request.response.write(jsonEncode(result));
         await request.response.close();
       });
 
-      await expectLater(
-        _request(relay.port),
-        throwsA(_failure(HttpStatus.forbidden)),
-      );
+      await expectLater(_Pairing.request(relay.port), throwsA(_Pairing.failure(HttpStatus.forbidden)));
       expect(approvals, 1);
     });
 
-    test('Зритель может отменить сопряжение до запроса на хосте', () async {
+    test('The viewer can cancel pairing before contacting the host', () async {
       var prompts = 0;
-      final host = await _open((_) async {
+      final host = await _Pairing.open((_) async {
         prompts++;
         return true;
       });
       final port = host.invitation.endpoint.port;
-      await expectLater(
-        _request(port, confirm: (_) async => false),
-        throwsA(_failure(HttpStatus.forbidden)),
-      );
+      await expectLater(_Pairing.request(port, confirm: (_) async => false), throwsA(_Pairing.failure(HttpStatus.forbidden)));
       expect(prompts, 0);
       expect(host.trusted, isEmpty);
 
-      expect((await _request(port)).code, host.invitation.code);
+      expect((await _Pairing.request(port)).code, host.invitation.code);
       expect(prompts, 1);
     });
 
-    test(
-      'Доверие сохраняется с обеих сторон и работает в обе стороны',
-      () async {
-        final viewerTrusted = <String, LanTrustedPeer>{};
-        var hostPrompts = 0;
-        final host = await _open((_) async {
-          hostPrompts++;
-          return true;
-        });
-        final first = await _request(
-          host.invitation.endpoint.port,
-          saveTrusted: (peer) async => viewerTrusted[peer.id] = peer,
-        );
-        expect(first.code, host.invitation.code);
-        expect(hostPrompts, 1);
-        expect(host.trusted[_viewerId]?.name, 'Рабочий компьютер');
-        expect(viewerTrusted[_hostId]?.name, 'Хост');
-        expect(host.trusted[_viewerId]?.key, viewerTrusted[_hostId]?.key);
-        expect(viewerTrusted[_hostId]?.key, hasLength(32));
+    test('Both peers persist trust for either direction', () async {
+      final viewerTrusted = <String, LanTrustedPeer>{};
+      var hostPrompts = 0;
+      final host = await _Pairing.open((_) async {
+        hostPrompts++;
+        return true;
+      });
+      final first = await _Pairing.request(host.invitation.endpoint.port, saveTrusted: (peer) async => viewerTrusted[peer.id] = peer);
+      expect(first.code, host.invitation.code);
+      expect(hostPrompts, 1);
+      expect(host.trusted[_Pairing.viewerId]?.name, 'Work computer');
+      expect(viewerTrusted[_Pairing.hostId]?.name, 'Host');
+      expect(host.trusted[_Pairing.viewerId]?.key, viewerTrusted[_Pairing.hostId]?.key);
+      expect(viewerTrusted[_Pairing.hostId]?.key, hasLength(32));
 
-        final repeat = await _request(
-          host.invitation.endpoint.port,
-          trustedPeer: viewerTrusted[_hostId],
-          confirm: (_) => fail('Повторное подключение просит код'),
-          saveTrusted: (_) => fail('Повторное подключение меняет ключ'),
-        );
-        expect(repeat.code, host.invitation.code);
-        expect(hostPrompts, 1);
+      final repeat = await _Pairing.request(
+        host.invitation.endpoint.port,
+        trustedPeer: viewerTrusted[_Pairing.hostId],
+        confirm: (_) => fail('Unexpected code on reconnect'),
+        saveTrusted: (_) => fail('Unexpected key change on reconnect'),
+      );
+      expect(repeat.code, host.invitation.code);
+      expect(hostPrompts, 1);
 
-        final reverseHost = await _open(
-          (_) => fail('Обратное доверенное подключение просит код'),
-          deviceId: _viewerId,
-          deviceName: 'Рабочий компьютер',
-          trusted: viewerTrusted,
-        );
-        final reverse = await _request(
-          reverseHost.invitation.endpoint.port,
-          deviceId: _hostId,
-          trustedPeer: host.trusted[_viewerId],
-          confirm: (_) => fail('Доверие должно работать в обратную сторону'),
-          saveTrusted: (_) => fail('Повторное подключение меняет ключ'),
-        );
-        expect(reverse.code, reverseHost.invitation.code);
-      },
-    );
+      final reverseHost = await _Pairing.open(
+        (_) => fail('Unexpected code on reverse trusted connection'),
+        deviceId: _Pairing.viewerId,
+        deviceName: 'Work computer',
+        trusted: viewerTrusted,
+      );
+      final reverse = await _Pairing.request(
+        reverseHost.invitation.endpoint.port,
+        deviceId: _Pairing.hostId,
+        trustedPeer: host.trusted[_Pairing.viewerId],
+        confirm: (_) => fail('Reverse trust failed'),
+        saveTrusted: (_) => fail('Unexpected key change on reconnect'),
+      );
+      expect(reverse.code, reverseHost.invitation.code);
+    });
 
-    test(
-      'Старая установка и неверный ключ получают отказ без диалога',
-      () async {
-        final sharedKey = List.filled(32, 42);
-        final record = (id: _hostId, name: 'Хост', key: sharedKey);
-        final host = await _open(
-          (_) => fail('Ошибка доверия не должна автоматически показывать код'),
-          trusted: {_viewerId: (id: _viewerId, name: 'Клиент', key: sharedKey)},
-        );
-        final port = host.invitation.endpoint.port;
+    test('Rejects obsolete installations and invalid keys without prompting', () async {
+      final sharedKey = List.filled(32, 42);
+      final record = (id: _Pairing.hostId, name: 'Host', key: sharedKey);
+      final host = await _Pairing.open(
+        (_) => fail('Trust failure must never automatically reveal a code'),
+        trusted: {_Pairing.viewerId: (id: _Pairing.viewerId, name: 'Client', key: sharedKey)},
+      );
+      final port = host.invitation.endpoint.port;
 
-        final reinstalled = _request(
-          port,
-          deviceId: _bytes(List.filled(16, 3)),
-          trustedPeer: record,
-          confirm: (_) => fail('Доверие должно быть привязано к установке'),
-        );
-        await expectLater(reinstalled, throwsA(_failure(HttpStatus.forbidden)));
+      final reinstalled = _Pairing.request(
+        port,
+        deviceId: _Pairing.bytes(List.filled(16, 3)),
+        trustedPeer: record,
+        confirm: (_) => fail('Trust must belong to the installation'),
+      );
+      await expectLater(reinstalled, throwsA(_Pairing.failure(HttpStatus.forbidden)));
 
-        final stale = _request(
-          port,
-          trustedPeer: (id: _hostId, name: 'Хост', key: List.filled(32, 43)),
-          confirm: (_) => fail('Неверный ключ не должен открывать диалог'),
-        );
-        await expectLater(stale, throwsA(_failure(HttpStatus.forbidden)));
-        expect(
-          (await _request(port, trustedPeer: record)).code,
-          host.invitation.code,
-        );
-      },
-    );
+      final stale = _Pairing.request(
+        port,
+        trustedPeer: (id: _Pairing.hostId, name: 'Host', key: List.filled(32, 43)),
+        confirm: (_) => fail('Invalid keys must never open a prompt'),
+      );
+      await expectLater(stale, throwsA(_Pairing.failure(HttpStatus.forbidden)));
+      expect((await _Pairing.request(port, trustedPeer: record)).code, host.invitation.code);
+    });
 
-    test('Отклоняет повтор доверенного запроса и ответа на вызов', () async {
+    test('Rejects replayed trusted requests and challenge responses', () async {
       final key = List.filled(32, 42);
-      final host = await _open(
-        (_) => fail('Доверенное подключение не должно открывать диалог'),
-        trusted: {_viewerId: (id: _viewerId, name: 'Клиент', key: key)},
+      final host = await _Pairing.open(
+        (_) => fail('Trusted connections must skip approval'),
+        trusted: {_Pairing.viewerId: (id: _Pairing.viewerId, name: 'Client', key: key)},
       );
-      final endpoint = host.invitation.endpoint.replace(
-        path: LanPairingHost.path,
-      );
-      final viewerNonce = _bytes(List.filled(16, 4));
+      final endpoint = host.invitation.endpoint.replace(path: LanPairingHost.path);
+      final viewerNonce = _Pairing.bytes(List.filled(16, 4));
       final shared = SecretKey(key);
       addTearDown(shared.destroy);
 
       Future<String> proof(String purpose, [String? hostNonce]) async {
         final message = utf8.encode(
-          jsonEncode([
-            'punk-stream-hopper/lan-trust/v2',
-            purpose,
-            _viewerId,
-            _hostId,
-            viewerNonce,
-            hostNonce,
-          ]),
+          jsonEncode(['punk-stream-hopper/lan-trust/v2', purpose, _Pairing.viewerId, _Pairing.hostId, viewerNonce, hostNonce]),
         );
-        final mac = await Hmac.sha256().calculateMac(
-          message,
-          secretKey: shared,
-        );
-        return _bytes(mac.bytes);
+        final mac = await Hmac.sha256().calculateMac(message, secretKey: shared);
+        return _Pairing.bytes(mac.bytes);
       }
 
       final start = {
         'version': 2,
         'step': 'trustedStart',
-        'deviceId': _viewerId,
-        'hostId': _hostId,
+        'deviceId': _Pairing.viewerId,
+        'hostId': _Pairing.hostId,
         'viewerNonce': viewerNonce,
         'proof': await proof('start'),
       };
-      final challenge = await _post(endpoint, start);
+      final challenge = await _Pairing.post(endpoint, start);
       expect(challenge.status, HttpStatus.ok);
-      final hostNonce =
-          (jsonDecode(challenge.body) as Map)['hostNonce'] as String;
+      final hostNonce = (jsonDecode(challenge.body) as Map)['hostNonce'] as String;
 
-      final finish = {
-        ...start,
-        'step': 'trustedFinish',
-        'hostNonce': hostNonce,
-        'proof': await proof('finish', hostNonce),
-      };
-      expect((await _post(endpoint, finish)).status, HttpStatus.ok);
-      expect((await _post(endpoint, finish)).status, HttpStatus.forbidden);
-      expect((await _post(endpoint, start)).status, HttpStatus.forbidden);
+      final finish = {...start, 'step': 'trustedFinish', 'hostNonce': hostNonce, 'proof': await proof('finish', hostNonce)};
+      expect((await _Pairing.post(endpoint, finish)).status, HttpStatus.ok);
+      expect((await _Pairing.post(endpoint, finish)).status, HttpStatus.forbidden);
+      expect((await _Pairing.post(endpoint, start)).status, HttpStatus.forbidden);
     });
   });
 }
 
-Matcher _failure(int status) => isA<LanPairingException>().having(
-  (error) => error.status,
-  'status',
-  status,
-);
+abstract final class _Pairing {
+  static final hostId = bytes(List.filled(16, 1));
+  static final viewerId = bytes(List.filled(16, 2));
 
-String _bytes(List<int> value) => base64UrlEncode(value).replaceAll('=', '');
+  static Matcher failure(int status) => isA<LanPairingException>().having((error) => error.status, 'status', status);
 
-final _hostId = _bytes(List.filled(16, 1));
-final _viewerId = _bytes(List.filled(16, 2));
+  static String bytes(List<int> value) => base64UrlEncode(value).replaceAll('=', '');
 
-Future<PairingInvitation> _request(
-  int port, {
-  String? deviceId,
-  Future<bool> Function(String)? confirm,
-  LanTrustedPeer? trustedPeer,
-  PairingInvitation? manualInvitation,
-  Future<void> Function(LanTrustedPeer)? saveTrusted,
-}) => requestLanPairing(
-  address: '127.0.0.1',
-  port: port,
-  name: 'Рабочий компьютер',
-  deviceId: deviceId ?? _viewerId,
-  confirm: confirm ?? (_) async => true,
-  trustedPeer: trustedPeer,
-  manualInvitation: manualInvitation,
-  saveTrusted: saveTrusted ?? (_) async {},
-);
-
-Future<
-  ({
-    PairingInvitation invitation,
-    PairingInvitation manualInvitation,
-    LanPairingHost pairing,
-    Map<String, LanTrustedPeer> trusted,
-  })
->
-_open(
-  Future<bool> Function(LanPairingRequest) approve, {
-  bool Function()? isAvailable,
-  String? deviceId,
-  String deviceName = 'Хост',
-  Map<String, LanTrustedPeer>? trusted,
-}) async {
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  final invitation = PairingInvitation.create(
+  static Future<PairingInvitation> request(
+    int port, {
+    String? deviceId,
+    Future<bool> Function(String)? confirm,
+    LanTrustedPeer? trustedPeer,
+    PairingInvitation? manualInvitation,
+    Future<void> Function(LanTrustedPeer)? saveTrusted,
+  }) => LanPairingClient.request(
     address: '127.0.0.1',
-    port: server.port,
-  );
-  final manualInvitation = PairingInvitation.create(
-    address: '127.0.0.1',
-    port: server.port,
-  );
-  final peers = trusted ?? {};
-  final pairing = LanPairingHost(
-    invitation: () => invitation,
-    manualInvitation: () => manualInvitation,
-    isAvailable: isAvailable ?? () => true,
-    deviceId: deviceId ?? _hostId,
-    deviceName: deviceName,
-    findTrusted: (id) => peers[id],
-    saveTrusted: (peer) async => peers[peer.id] = peer,
-    approve: approve,
-  );
-  server.listen(pairing.handle);
-  addTearDown(() async {
-    await pairing.close();
-    await server.close(force: true);
-  });
-  return (
-    invitation: invitation,
+    port: port,
+    name: 'Work computer',
+    deviceId: deviceId ?? viewerId,
+    confirm: confirm ?? (_) async => true,
+    trustedPeer: trustedPeer,
     manualInvitation: manualInvitation,
-    pairing: pairing,
-    trusted: peers,
+    saveTrusted: saveTrusted ?? (_) async {},
   );
-}
 
-Future<({int status, String body})> _post(
-  Uri endpoint,
-  Map<String, Object?> message,
-) async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
-  try {
-    final request = await client.postUrl(endpoint);
-    request.headers.contentType = ContentType.json;
-    request.write(jsonEncode(message));
-    final response = await request.close();
-    return (
-      status: response.statusCode,
-      body: await utf8.decoder.bind(response).join(),
+  static Future<
+    ({PairingInvitation invitation, PairingInvitation manualInvitation, LanPairingHost pairing, Map<String, LanTrustedPeer> trusted})
+  >
+  open(
+    Future<bool> Function(LanPairingRequest) approve, {
+    bool Function()? isAvailable,
+    String? deviceId,
+    String deviceName = 'Host',
+    Map<String, LanTrustedPeer>? trusted,
+  }) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final invitation = PairingInvitation.create(address: '127.0.0.1', port: server.port);
+    final manualInvitation = PairingInvitation.create(address: '127.0.0.1', port: server.port);
+    final peers = trusted ?? {};
+    final pairing = LanPairingHost(
+      invitation: () => invitation,
+      manualInvitation: () => manualInvitation,
+      isAvailable: isAvailable ?? () => true,
+      deviceId: deviceId ?? hostId,
+      deviceName: deviceName,
+      findTrusted: (id) => peers[id],
+      saveTrusted: (peer) async => peers[peer.id] = peer,
+      approve: approve,
     );
-  } finally {
-    client.close(force: true);
+    server.listen(pairing.handle);
+    addTearDown(() async {
+      await pairing.close();
+      await server.close(force: true);
+    });
+    return (invitation: invitation, manualInvitation: manualInvitation, pairing: pairing, trusted: peers);
+  }
+
+  static Future<({int status, String body})> post(Uri endpoint, Map<String, Object?> message) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final request = await client.postUrl(endpoint);
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode(message));
+      final response = await request.close();
+      return (status: response.statusCode, body: await utf8.decoder.bind(response).join());
+    } finally {
+      client.close(force: true);
+    }
   }
 }

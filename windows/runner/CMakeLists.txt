@@ -7,6 +7,12 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "../native/desktop_controls.cpp"
+  "../native/desktop_input.cpp"
+  "../native/fullscreen_window.cpp"
+  "../native/hevc_capture.cpp"
+  "../native/input_mapping.cpp"
+  "../native/native_hevc_decoder.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -19,6 +25,9 @@ add_executable(${BINARY_NAME} WIN32
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+if(MSVC)
+  target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
+endif()
 
 # Add preprocessor definitions for the build version.
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")
@@ -32,8 +41,10 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  flutter flutter_wrapper_app flutter_wrapper_plugin
+  dwmapi user32 Crypt32 d3d11 dxgi dxguid mfplat mfuuid ole32 strmiids
+)
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

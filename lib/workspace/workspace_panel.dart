@@ -1,17 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
+/// Shared layout for a titled workspace section.
 class WorkspacePanel extends StatelessWidget {
-  const WorkspacePanel({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.children,
-    super.key,
-  });
+  const WorkspacePanel({required this.icon, required this.title, required this.subtitle, required this.children, super.key});
 
+  /// Symbol identifying the section.
   final IconData icon;
+
+  /// Primary heading.
   final String title;
+
+  /// Context displayed beneath the heading.
   final String subtitle;
+
+  /// Section contents in display order.
   final List<Widget> children;
 
   @override
@@ -33,22 +35,12 @@ class WorkspacePanel extends StatelessWidget {
                 WorkspaceIcon(icon: icon, color: theme.colorScheme.primary),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    title,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                  child: Text(title, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
                 ),
               ],
             ),
             const SizedBox(height: 11),
-            Text(
-              subtitle,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
+            Text(subtitle, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
             const SizedBox(height: 20),
             ...children,
           ],
@@ -58,28 +50,28 @@ class WorkspacePanel extends StatelessWidget {
   }
 }
 
+/// Consistently sized symbol for a workspace action.
 class WorkspaceIcon extends StatelessWidget {
   const WorkspaceIcon({required this.icon, required this.color, super.key});
 
+  /// Symbol representing the action.
   final IconData icon;
+
+  /// Foreground tint.
   final Color color;
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.13),
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: SizedBox.square(
-      dimension: 42,
-      child: Icon(icon, size: 21, color: color),
-    ),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(12)),
+    child: SizedBox.square(dimension: 42, child: Icon(icon, size: 21, color: color)),
   );
 }
 
+/// Inline feedback for workspace and dialog actions.
 class WorkspaceMessage extends StatelessWidget {
   const WorkspaceMessage({required this.message, super.key});
 
+  /// User-facing feedback text.
   final String message;
 
   @override
@@ -88,10 +80,7 @@ class WorkspaceMessage extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: colors.primary.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(12),
-        ),
+        decoration: BoxDecoration(color: colors.primary.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(

@@ -1,36 +1,43 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// Адрес видимого в сети хоста и его отображаемое имя
-typedef LanDevice = ({String name, String address});
+import 'package:stream_core/stream_core.dart';
 
-/// Список недавно видимых хостов на основе объявлений протокола
+/// Display name and network endpoint of a visible host.
+typedef LanDevice = DiscoveredPeer;
+
+/// Recently observed hosts in the local network segment.
 final class LanDirectory {
+  /// Lifetime of a host observation.
   static const _expiry = Duration(seconds: 8);
+
+  /// Maximum number of visible endpoints.
   static const _maxDevices = 128;
+
+  /// Characters excluded from display names.
   static final _controlCharacters = RegExp(r'[\x00-\x1f\x7f]');
+
+  /// Accepted format of an announcement generation.
   static final _presencePattern = RegExp(r'^[0-9a-f]{16}$');
+
+  /// Accepted format of a stable device identifier.
   static final _devicePattern = RegExp(r'^[A-Za-z0-9_-]{22}$');
 
-  final _observations =
-      <
-        String,
-        ({LanDevice device, DateTime seen, String? presence, String? deviceId})
-      >{};
+  /// Most recent announcement for each endpoint.
+  final _observations = <String, ({LanDevice device, DateTime seen, String? presence, String? deviceId})>{};
+
+  /// Recent departures that suppress delayed announcements.
   final _withdrawals = <(String, String?), DateTime>{};
 
-  /// Записывает объявление хоста с подтверждённым сетевым адресом отправителя
+  /// Records an announcement whose address matches the packet source.
   void observe(Uint8List packet, String sender, DateTime now) {
     if (packet.length > 1024) return;
     try {
       final message = jsonDecode(utf8.decode(packet));
-      if (message
-          case final Map<String, Object?> fields &&
-              {'protocol': 'punk-stream', 'v': 1, 'port': final int port}
+      if (message case final Map<String, Object?> fields && {'protocol': 'punk-stream', 'v': 1, 'port': final int port}
           when port > 0 && port <= 65535) {
         final presence = fields['presence'];
-        if (presence != null &&
-            (presence is! String || !_presencePattern.hasMatch(presence))) {
+        if (presence != null && (presence is! String || !_presencePattern.hasMatch(presence))) {
           return;
         }
         final address = '$sender:$port';
@@ -41,8 +48,7 @@ final class LanDirectory {
           if (_observations[address]?.presence == generation) {
             _observations.remove(address);
           }
-          if (_withdrawals.length >= _maxDevices &&
-              !_withdrawals.containsKey(key)) {
+          if (_withdrawals.length >= _maxDevices && !_withdrawals.containsKey(key)) {
             _withdrawals.remove(_withdrawals.keys.first);
           }
           _withdrawals[key] = now;
@@ -53,8 +59,7 @@ final class LanDirectory {
                 name.length <= 64 &&
                 !_controlCharacters.hasMatch(name) &&
                 !_withdrawals.containsKey(key) &&
-                (_observations.length < _maxDevices ||
-                    _observations.containsKey(address))) {
+                (_observations.length < _maxDevices || _observations.containsKey(address))) {
           _observations[address] = (
             device: (name: name, address: address),
             seen: now,
@@ -67,17 +72,17 @@ final class LanDirectory {
         }
       }
     } on FormatException {
-      // Общий сетевой порт может получать пакеты других приложений
+      // Unrelated applications can send packets to this shared port.
     }
   }
 
-  /// Идентификатор из объявления. Личность проверяется при сопряжении.
+  /// Advertised identifier. Pairing authenticates the identity.
   String? deviceIdFor(String address, DateTime now) {
     _expire(now);
     return _observations[address]?.deviceId;
   }
 
-  /// Возвращает список видимых устройств без устаревших объявлений
+  /// Returns the visible devices after expiring stale entries.
   List<LanDevice> visible(DateTime now, {String? ownAddress}) {
     _expire(now);
     final devices = [
@@ -91,24 +96,16 @@ final class LanDirectory {
     return List.unmodifiable(devices);
   }
 
+  /// Removes stale observations and withdrawal records.
   void _expire(DateTime now) {
-    _observations.removeWhere(
-      (_, observation) => now.difference(observation.seen) >= _expiry,
-    );
+    _observations.removeWhere((_, observation) => now.difference(observation.seen) >= _expiry);
     _withdrawals.removeWhere((_, seen) => now.difference(seen) >= _expiry);
   }
 
-  /// Кодирует объявление хоста без выдачи приглашения в сеть
-  static Uint8List announce(
-    String name,
-    int port, {
-    String? presence,
-    String? deviceId,
-  }) {
+  /// Encodes a public announcement without disclosing an invitation.
+  static Uint8List announce(String name, int port, {String? presence, String? deviceId}) {
     final safeName = name.replaceAll(_controlCharacters, ' ').trim();
-    final displayName = [
-      for (final point in safeName.runes.take(32)) String.fromCharCode(point),
-    ].join();
+    final displayName = [for (final point in safeName.runes.take(32)) String.fromCharCode(point)].join();
     return utf8.encode(
       jsonEncode({
         'protocol': 'punk-stream',
@@ -121,14 +118,8 @@ final class LanDirectory {
     );
   }
 
-  /// Кодирует отзыв объявления с тем же идентификатором запуска хоста.
+  /// Encodes a withdrawal for the same host instance.
   static Uint8List withdraw(int port, {String? presence}) => utf8.encode(
-    jsonEncode({
-      'protocol': 'punk-stream',
-      'v': 1,
-      'port': port,
-      'withdraw': true,
-      if (presence != null) 'presence': presence,
-    }),
+    jsonEncode({'protocol': 'punk-stream', 'v': 1, 'port': port, 'withdraw': true, if (presence != null) 'presence': presence}),
   );
 }

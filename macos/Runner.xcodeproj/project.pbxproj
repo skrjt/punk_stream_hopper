@@ -21,6 +21,14 @@
 /* End PBXAggregateTarget section */
 
 /* Begin PBXBuildFile section */
+		B26F95E72CBF4A028531667A /* NativeHevcDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B20AC24D6CCB51982F6136 /* NativeHevcDecoder.swift */; };
+		55BC864FBC9EDC836CFAEDB4 /* DesktopChannels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E075D9FD416590DCA33D7C0 /* DesktopChannels.swift */; };
+		02E0D6C122BD2D7A1AD8134F /* DesktopInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39447A913B39E1C84EE3F945 /* DesktopInput.swift */; };
+		460A222184273AB0AF9C02D0 /* KeyMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B67DC38478F1CF7F56D22B /* KeyMapping.swift */; };
+		31E5EB8FBF78AAF450C73162 /* NativeHevcCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E6E33BAE2FB77D6A3F38FC4 /* NativeHevcCapture.swift */; };
+		8FF93DA8960FC6E57822F384 /* PunkVirtualDisplay.m in Sources */ = {isa = PBXBuildFile; fileRef = C668DB82944FD53983F1157B /* PunkVirtualDisplay.m */; };
+		04170AE12F582FFAB34D894D /* TrustProtection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 925987D1546349892806BF74 /* TrustProtection.swift */; };
+		C1BD205BA815EC93D50DA9CC /* VirtualDisplayProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8427CD8E5EFBFE505D981AA /* VirtualDisplayProcess.swift */; };
 		331C80D8294CF71000263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C80D7294CF71000263BE5 /* RunnerTests.swift */; };
 		335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 335BBD1A22A9A15E00E9071D /* GeneratedPluginRegistrant.swift */; };
 		33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC10F02044A3C60003C045 /* AppDelegate.swift */; };
@@ -61,6 +69,15 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C3B20AC24D6CCB51982F6136 /* NativeHevcDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHevcDecoder.swift; sourceTree = "<group>"; };
+		0E075D9FD416590DCA33D7C0 /* DesktopChannels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopChannels.swift; sourceTree = "<group>"; };
+		39447A913B39E1C84EE3F945 /* DesktopInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopInput.swift; sourceTree = "<group>"; };
+		F2B67DC38478F1CF7F56D22B /* KeyMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyMapping.swift; sourceTree = "<group>"; };
+		2E6E33BAE2FB77D6A3F38FC4 /* NativeHevcCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHevcCapture.swift; sourceTree = "<group>"; };
+		F5E2D842C1F4B649EC6868CD /* PunkVirtualDisplay.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PunkVirtualDisplay.h; sourceTree = "<group>"; };
+		C668DB82944FD53983F1157B /* PunkVirtualDisplay.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = PunkVirtualDisplay.m; sourceTree = "<group>"; };
+		925987D1546349892806BF74 /* TrustProtection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrustProtection.swift; sourceTree = "<group>"; };
+		B8427CD8E5EFBFE505D981AA /* VirtualDisplayProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualDisplayProcess.swift; sourceTree = "<group>"; };
 		331C80D5294CF71000263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		331C80D7294CF71000263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
 		333000ED22D3DE5D00554162 /* Warnings.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Warnings.xcconfig; sourceTree = "<group>"; };
@@ -101,6 +118,22 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		EEAB179FB7FFA71FE3C57F5E /* Native */ = {
+			isa = PBXGroup;
+			children = (
+				0E075D9FD416590DCA33D7C0 /* DesktopChannels.swift */,
+				39447A913B39E1C84EE3F945 /* DesktopInput.swift */,
+				F2B67DC38478F1CF7F56D22B /* KeyMapping.swift */,
+				2E6E33BAE2FB77D6A3F38FC4 /* NativeHevcCapture.swift */,
+				C3B20AC24D6CCB51982F6136 /* NativeHevcDecoder.swift */,
+				F5E2D842C1F4B649EC6868CD /* PunkVirtualDisplay.h */,
+				C668DB82944FD53983F1157B /* PunkVirtualDisplay.m */,
+				925987D1546349892806BF74 /* TrustProtection.swift */,
+				B8427CD8E5EFBFE505D981AA /* VirtualDisplayProcess.swift */,
+			);
+			path = Native;
+			sourceTree = "<group>";
+		};
 		331C80D6294CF71000263BE5 /* RunnerTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -168,6 +201,7 @@
 			children = (
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+				EEAB179FB7FFA71FE3C57F5E /* Native */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -355,6 +389,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
+				55BC864FBC9EDC836CFAEDB4 /* DesktopChannels.swift in Sources */,
+				B26F95E72CBF4A028531667A /* NativeHevcDecoder.swift in Sources */,
+				02E0D6C122BD2D7A1AD8134F /* DesktopInput.swift in Sources */,
+				460A222184273AB0AF9C02D0 /* KeyMapping.swift in Sources */,
+				31E5EB8FBF78AAF450C73162 /* NativeHevcCapture.swift in Sources */,
+				8FF93DA8960FC6E57822F384 /* PunkVirtualDisplay.m in Sources */,
+				04170AE12F582FFAB34D894D /* TrustProtection.swift in Sources */,
+				C1BD205BA815EC93D50DA9CC /* VirtualDisplayProcess.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
@@ -489,6 +531,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Runner/Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = Runner/Native/PunkVirtualDisplay.h;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.punk.punkStreamHopper.profile;
 				PUNK_DISPLAY_NAME = "Punk Stream Hopper (Profile)";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -623,6 +666,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Runner/Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = Runner/Native/PunkVirtualDisplay.h;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.punk.punkStreamHopper.debug;
 				PUNK_DISPLAY_NAME = "Punk Stream Hopper (Debug)";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -645,6 +689,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Runner/Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = Runner/Native/PunkVirtualDisplay.h;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

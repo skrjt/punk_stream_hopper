@@ -3,69 +3,56 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../tool/build.dart';
 
 void main() {
-  group('Выбор сборки', () {
-    test('Выбирает платформу текущего компьютера по умолчанию', () {
-      expect(selectBuildTarget([], 'windows'), 'windows');
-      expect(selectBuildTarget([], 'macos'), 'macos');
+  group('$DesktopBuild', () {
+    group('Build target selection', () {
+      test('Defaults to the current platform', () {
+        expect(DesktopBuild.selectBuildTarget([], 'windows'), 'windows');
+        expect(DesktopBuild.selectBuildTarget([], 'macos'), 'macos');
+        expect(DesktopBuild.selectBuildTarget([], 'linux'), 'linux');
+      });
+
+      test('Accepts an explicit target matching the current system', () {
+        expect(DesktopBuild.selectBuildTarget(['windows'], 'windows'), 'windows');
+        expect(DesktopBuild.selectBuildTarget(['linux'], 'linux'), 'linux');
+      });
+
+      test('Rejects macOS and Linux builds on Windows', () {
+        expect(() => DesktopBuild.selectBuildTarget(['macos'], 'windows'), throwsStateError);
+        expect(() => DesktopBuild.selectBuildTarget(['linux'], 'windows'), throwsStateError);
+      });
+
+      test('Rejects unsupported and ambiguous arguments', () {
+        expect(() => DesktopBuild.selectBuildTarget(['all'], 'windows'), throwsFormatException);
+        expect(() => DesktopBuild.selectBuildTarget(['windows', 'macos'], 'windows'), throwsFormatException);
+      });
     });
 
-    test('Принимает явную цель, если она совпадает с текущей системой', () {
-      expect(selectBuildTarget(['windows'], 'windows'), 'windows');
-    });
-
-    test('Отклоняет сборку macOS на Windows', () {
-      expect(() => selectBuildTarget(['macos'], 'windows'), throwsStateError);
-    });
-
-    test('Отклоняет неподдерживаемые и неоднозначные аргументы', () {
-      expect(
-        () => selectBuildTarget(['all'], 'windows'),
-        throwsFormatException,
-      );
-      expect(
-        () => selectBuildTarget(['windows', 'macos'], 'windows'),
-        throwsFormatException,
-      );
-    });
-  });
-
-  group('Подпись macOS', () {
-    const development = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-    const distribution = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
-    const available =
-        '''
+    group('macOS signing', () {
+      const development = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+      const distribution = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+      const available =
+          '''
   1) $development "Apple Development: Test (DEMO000001)"
   2) $distribution "Developer ID Application: Test (DEMO000001)"
      2 valid identities found
 ''';
 
-    test('Выбирает единственный доступный сертификат Apple', () {
-      expect(selectMacSigningIdentity(available.split('\n')[0]), development);
-      expect(selectMacSigningIdentity('0 valid identities found'), isNull);
-    });
+      test('Selects the only available Apple identity', () {
+        expect(DesktopBuild.selectMacSigningIdentity(available.split('\n')[0]), development);
+        expect(DesktopBuild.selectMacSigningIdentity('0 valid identities found'), isNull);
+      });
 
-    test('Повторно использует закреплённый сертификат при нескольких', () {
-      expect(
-        selectMacSigningIdentity(
-          available,
-          preferred: '${distribution.toLowerCase()}\n',
-        ),
-        distribution,
-      );
-    });
+      test('Reuses a pinned identity among multiple candidates', () {
+        expect(DesktopBuild.selectMacSigningIdentity(available, preferred: '${distribution.toLowerCase()}\n'), distribution);
+      });
 
-    test('Запрашивает выбор при неоднозначной подписи', () {
-      expect(() => selectMacSigningIdentity(available), throwsStateError);
-    });
+      test('Requests selection when multiple identities are available', () {
+        expect(() => DesktopBuild.selectMacSigningIdentity(available), throwsStateError);
+      });
 
-    test('Отсутствие закреплённого сертификата останавливает сборку', () {
-      expect(
-        () => selectMacSigningIdentity(
-          '0 valid identities found',
-          preferred: development,
-        ),
-        throwsStateError,
-      );
+      test('Stops the build if the pinned identity is missing', () {
+        expect(() => DesktopBuild.selectMacSigningIdentity('0 valid identities found', preferred: development), throwsStateError);
+      });
     });
   });
 }

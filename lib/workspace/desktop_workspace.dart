@@ -1,12 +1,16 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:stream_core/stream_core.dart';
 
-import 'desktop_controller.dart';
+import '../desktop/desktop_controller.dart';
+import '../l10n/strings.dart';
 import 'hosting_panel.dart';
 import 'workspace_panel.dart';
 
+/// Device selection and hosting controls for a disconnected viewer.
 class DesktopWorkspace extends StatelessWidget {
   const DesktopWorkspace({
     required this.controller,
+    required this.languageMenu,
     required this.status,
     required this.onAddDevice,
     required this.onSelectDevice,
@@ -17,13 +21,31 @@ class DesktopWorkspace extends StatelessWidget {
     super.key,
   });
 
+  /// Source of discovery and hosting state.
   final DesktopController controller;
+
+  /// Language selector for the workspace header.
+  final Widget languageMenu;
+
+  /// Feedback displayed above the device panels.
   final String? status;
+
+  /// Opens manual connection setup.
   final VoidCallback onAddDevice;
-  final ValueChanged<({String name, String address})> onSelectDevice;
-  final ValueChanged<({String name, String address})> onConfigureDevice;
+
+  /// Requests a connection to a selected host.
+  final ValueChanged<DiscoveredPeer> onSelectDevice;
+
+  /// Opens settings for a discovered host.
+  final ValueChanged<DiscoveredPeer> onConfigureDevice;
+
+  /// Whether a pending command prevents new actions.
   final bool isBusy;
+
+  /// Requests a change in incoming availability.
   final VoidCallback onToggleHosting;
+
+  /// Displays the current broadcast invitation.
   final VoidCallback onOpenInvitation;
 
   @override
@@ -33,11 +55,7 @@ class DesktopWorkspace extends StatelessWidget {
       final wide = constraints.maxWidth >= 900;
       return DecoratedBox(
         decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0.9, -1.15),
-            radius: 1.12,
-            colors: [Color(0xFF35244B), Color(0xFF100E19)],
-          ),
+          gradient: RadialGradient(center: Alignment(0.9, -1.15), radius: 1.12, colors: [Color(0xFF35244B), Color(0xFF100E19)]),
         ),
         child: SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(wide ? 52 : 20, 26, wide ? 52 : 20, 36),
@@ -53,10 +71,7 @@ class DesktopWorkspace extends StatelessWidget {
                   SizedBox(height: wide ? 35 : 22),
                   _buildHeading(context, wide),
                   const SizedBox(height: 24),
-                  if (status case final message?) ...[
-                    WorkspaceMessage(message: message),
-                    const SizedBox(height: 16),
-                  ],
+                  if (status case final message?) ...[WorkspaceMessage(message: message), const SizedBox(height: 16)],
                   _buildPanels(context, wide),
                 ],
               ),
@@ -67,25 +82,22 @@ class DesktopWorkspace extends StatelessWidget {
     },
   );
 
+  /// Identifies the local device.
   Widget _buildHeader(BuildContext context) {
     final theme = Theme.of(context);
     return Row(
       children: [
-        WorkspaceIcon(
-          icon: Icons.connected_tv_rounded,
-          color: theme.colorScheme.primary,
-        ),
+        WorkspaceIcon(icon: Icons.connected_tv_rounded, color: theme.colorScheme.primary),
         const SizedBox(width: 11),
         Expanded(
           child: Text(
             'Punk Stream Hopper',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
+            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
           ),
         ),
+        languageMenu,
         const SizedBox(width: 8),
         Flexible(
           child: DecoratedBox(
@@ -101,13 +113,7 @@ class DesktopWorkspace extends StatelessWidget {
                 children: [
                   const Icon(Icons.laptop_windows_outlined, size: 15),
                   const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      controller.localName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                  Flexible(child: Text(controller.localName, maxLines: 1, overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ),
@@ -117,13 +123,14 @@ class DesktopWorkspace extends StatelessWidget {
     );
   }
 
+  /// Presents the workspace title and manual connection action.
   Widget _buildHeading(BuildContext context, bool wide) {
     final theme = Theme.of(context);
     final heading = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Устройства',
+          context.strings.devices,
           style: theme.textTheme.displayMedium?.copyWith(
             fontWeight: FontWeight.w700,
             fontSize: wide ? 54 : 39,
@@ -132,18 +139,13 @@ class DesktopWorkspace extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        Text(
-          'Управляйте компьютерами в одной локальной сети.',
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
+        Text(context.strings.devicesHint, style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
       ],
     );
     final addDevice = FilledButton.icon(
       onPressed: isBusy ? null : onAddDevice,
       icon: const Icon(Icons.add_rounded, size: 20),
-      label: const Text('Добавить ПК'),
+      label: Text(context.strings.addDevice),
     );
     if (wide) {
       return Row(
@@ -154,17 +156,15 @@ class DesktopWorkspace extends StatelessWidget {
         ],
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [heading, const SizedBox(height: 15), addDevice],
-    );
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [heading, const SizedBox(height: 15), addDevice]);
   }
 
+  /// Arranges device and hosting controls for the available width.
   Widget _buildPanels(BuildContext context, bool wide) {
     final devices = WorkspacePanel(
       icon: Icons.dns_outlined,
-      title: 'Устройства в сети',
-      subtitle: 'Выберите компьютер, чтобы запросить доступ.',
+      title: context.strings.networkDevices,
+      subtitle: context.strings.selectDevice,
       children: [_buildDevices(context)],
     );
     final hosting = HostingPanel(
@@ -183,12 +183,10 @@ class DesktopWorkspace extends StatelessWidget {
         ],
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [devices, const SizedBox(height: 16), hosting],
-    );
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [devices, const SizedBox(height: 16), hosting]);
   }
 
+  /// Presents nearby hosts and their available actions.
   Widget _buildDevices(BuildContext context) {
     final theme = Theme.of(context);
     final devices = controller.devices;
@@ -203,21 +201,15 @@ class DesktopWorkspace extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
           child: Row(
             children: [
-              WorkspaceIcon(
-                icon: Icons.sensors_outlined,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              WorkspaceIcon(icon: Icons.sensors_outlined, color: theme.colorScheme.onSurfaceVariant),
               const SizedBox(width: 13),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Устройств пока нет',
-                      style: theme.textTheme.titleSmall,
-                    ),
+                    Text(context.strings.noDevices, style: theme.textTheme.titleSmall),
                     const SizedBox(height: 4),
-                    const Text('Включите приём на другом компьютере.'),
+                    Text(context.strings.enableHostingHint),
                   ],
                 ),
               ),
@@ -239,19 +231,11 @@ class DesktopWorkspace extends StatelessWidget {
           return ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 6),
             leading: const Icon(Icons.computer_outlined),
-            title: Text(
-              device.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              device.address,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+            title: Text(device.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(device.address, maxLines: 1, overflow: TextOverflow.ellipsis),
             trailing: controller.isTrustedDiscovered(device.address)
                 ? IconButton(
-                    tooltip: 'Параметры подключения к ${device.name}',
+                    tooltip: context.strings.deviceOptions(device.name),
                     onPressed: isBusy ? null : () => onConfigureDevice(device),
                     icon: const Icon(Icons.settings_rounded),
                   )

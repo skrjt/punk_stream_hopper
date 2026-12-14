@@ -1,5 +1,5 @@
 name: punk_stream_hopper
-description: Удалённый рабочий стол для устройств в локальной сети
+description: Remote desktop for devices on the same local network.
 version: 0.1.0+1
 publish_to: none
 environment:
@@ -10,12 +10,11 @@ dependencies:
   ffi: ^2.2.0
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.3
   flutter_webrtc: 1.7.0
   material_ui: ^1.1.0
-  punk_macos:
-    path: platforms/macos
-  punk_windows:
-    path: platforms/windows
   stream_core:
     path: packages/stream_core
   stream_lan:
@@ -28,4 +27,5 @@ dev_dependencies:
   integration_test:
     sdk: flutter
 flutter:
+  generate: true
   uses-material-design: true

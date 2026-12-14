@@ -1,3 +1,5 @@
+include: ../../dart_style.yaml
+
 analyzer:
   language:
     strict-casts: true

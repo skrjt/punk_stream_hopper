@@ -9,21 +9,30 @@ import 'package:ffi/ffi.dart';
 import 'package:stream_lan/stream_lan.dart';
 import 'package:synchronized/synchronized.dart';
 
-typedef _InstallStamp = ({int changed, int modified, int size});
-typedef _TrustEnvelope = ({_InstallStamp stamp, String? scope, String? sealed});
-typedef _TrustState = ({
-  String id,
-  _InstallStamp stamp,
-  Map<String, LanTrustedPeer> peers,
-});
+part 'windows_file_change_time.dart';
 
-/// Защита доверия средствами текущего пользователя операционной системы.
+/// File identity used to detect application replacement.
+typedef _InstallStamp = ({int changed, int modified, int size});
+
+/// Public installation metadata and protected payload.
+typedef _TrustEnvelope = ({_InstallStamp stamp, String? scope, String? sealed});
+
+/// Installation compatibility of a stored envelope.
+extension on _TrustEnvelope {
+  /// Older envelopes may lack a scope and still need decryption checks.
+  bool matches(_InstallStamp expected, String expectedScope) => stamp == expected && (scope == null || scope == expectedScope);
+}
+
+/// Authenticated installation identity and indexed peers.
+typedef _TrustState = ({String id, _InstallStamp stamp, Map<String, LanTrustedPeer> peers});
+
+/// Protects installation data for the current operating system account.
 typedef InstallTrustCipher = ({
   Future<Uint8List> Function(String scope, Uint8List plaintext) seal,
   Future<Uint8List> Function(String scope, Uint8List sealed) open,
 });
 
-/// Доверенные устройства для одного установленного экземпляра приложения.
+/// Device trust scoped to one installation of the application.
 final class InstallTrustStore {
   InstallTrustStore._(
     this._executable,
@@ -36,36 +45,60 @@ final class InstallTrustStore {
     this._isPersistent,
   );
 
+  /// Capacity of the remembered device list.
   static const _maxPeers = 128;
-  static const _version = 2;
-  static const _maxPlaintextBytes = 64 * 1024;
-  static const _maxCiphertextBytes = 96 * 1024;
-  static const _maxEnvelopeBytes = 129 * 1024;
-  static const _storeName = 'trust.json';
-  static final _disk = Lock();
-  static final _idPattern = RegExp(r'^[A-Za-z0-9_-]{22}$');
-  static final _controls = RegExp(
-    r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]',
-  );
 
+  /// Current on-disk schema.
+  static const _version = 2;
+
+  /// Upper bound for decoded trust records.
+  static const _maxPlaintextBytes = 64 * 1024;
+
+  /// Maximum protected payload accepted from storage.
+  static const _maxCiphertextBytes = 96 * 1024;
+
+  /// Read limit including JSON and base64 overhead.
+  static const _maxEnvelopeBytes = 129 * 1024;
+
+  /// Installation-relative trust file name.
+  static const _storeName = 'trust.json';
+
+  /// Serializes in-process access across store instances.
+  static final _disk = Lock();
+
+  /// Executable whose replacement invalidates trust.
   final File _executable;
+
+  /// Private storage location for this installation.
   final Directory _directory;
+
+  /// File identity at startup, absent in memory-only mode.
   final _InstallStamp? _stamp;
+
+  /// Installation binding for the protected payload.
   final String? _scope;
-  final InstallTrustCipher _cipher;
+
+  /// Account-specific protection, absent for process-only trust.
+  final InstallTrustCipher? _cipher;
+
+  /// Trusted peers ordered by last update.
   final Map<String, LanTrustedPeer> _peers;
+
+  /// Local changes awaiting a successful merge.
   final _pending = <String, LanTrustedPeer>{};
+
+  /// Whether the last storage operation succeeded.
   bool _isPersistent;
 
-  /// Идентификатор установки, а не имя или сетевой адрес компьютера.
+  /// Stable identity of this installation, independent of host name and address.
   final String deviceId;
 
-  /// Хранилище недоступно для записи, если возвращает false.
+  /// Whether trust changes can survive an application restart.
   bool get isPersistent => _isPersistent;
 
-  /// На macOS состояние находится рядом с пакетом .app.
+  /// Opens encrypted installation storage or keeps trust in memory if protection is unavailable.
   static Future<InstallTrustStore> open({
-    required InstallTrustCipher cipher,
+    required InstallTrustCipher? cipher,
     File? executable,
     Directory? stateDirectory,
     bool? isMacOS,
@@ -73,82 +106,55 @@ final class InstallTrustStore {
     final running = (executable ?? File(Platform.resolvedExecutable)).absolute;
     final bundle = (isMacOS ?? Platform.isMacOS) ? _appBundle(running) : null;
     final installFolder = bundle?.parent ?? running.parent;
-    final installName = bundle == null
-        ? running.uri.pathSegments.last
-        : bundle.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
-    final root =
-        (stateDirectory ??
-                Directory.fromUri(
-                  installFolder.uri.resolve('.punk-stream-hopper/'),
-                ))
-            .absolute;
-    final directory = Directory.fromUri(
-      root.uri.resolve('${Uri.encodeComponent(installName)}/'),
-    );
-    final stamp = await _stampFor(running);
+    final installName = bundle == null ? running.uri.pathSegments.last : bundle.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
+    final root = (stateDirectory ?? Directory.fromUri(installFolder.uri.resolve('.punk-stream-hopper/'))).absolute;
+    final directory = Directory.fromUri(root.uri.resolve('${Uri.encodeComponent(installName)}/'));
+    final stamp = cipher == null ? null : await _stampFor(running);
     final scope = stamp == null ? null : _scopeFor(running, stamp);
     var id = _newId();
     var peers = <String, LanTrustedPeer>{};
     var persistent = false;
-    if (stamp != null && scope != null) {
+    if (cipher != null && stamp != null && scope != null) {
       try {
         await _ensurePrivateDirectory(root);
         await _ensurePrivateDirectory(directory);
         await _withFileLock(directory, () async {
           final envelope = await _readEnvelope(directory);
-          if (envelope != null &&
-              envelope.stamp == stamp &&
-              (envelope.scope == null || envelope.scope == scope)) {
+          if (envelope != null && envelope.matches(stamp, scope)) {
             final saved = await _decryptState(envelope, scope, cipher);
             id = saved.id;
             peers = saved.peers;
           } else {
-            await _writeState(
-              directory,
-              (id: id, stamp: stamp, peers: peers),
-              scope,
-              cipher,
-            );
+            await _writeState(directory, (id: id, stamp: stamp, peers: peers), scope, cipher);
           }
           persistent = true;
         });
       } on IOException {
-        // Недоступное хранилище оставляет доверие в памяти процесса.
+        // Keep trust in memory when the installation directory is unavailable.
       }
     }
-    return InstallTrustStore._(
-      running,
-      directory,
-      stamp,
-      scope,
-      cipher,
-      id,
-      peers,
-      persistent,
-    );
+    return InstallTrustStore._(running, directory, stamp, scope, cipher, id, peers, persistent);
   });
 
+  /// Looks up an installation by its authenticated identifier.
   LanTrustedPeer? find(String id) => _peers[id];
 
+  /// Retains a validated snapshot even when persistence fails.
   Future<void> remember(LanTrustedPeer peer) => _disk.synchronized(() async {
     if (peer.id == deviceId ||
-        !_validId(peer.id) ||
-        !_validName(peer.name) ||
-        !_validKey(peer.key)) {
-      throw ArgumentError('Некорректная запись о доверенном устройстве');
+        !PeerIdentity.isValidId(peer.id) ||
+        !PeerIdentity.isValidName(peer.name) ||
+        !PeerIdentity.isValidKey(peer.key)) {
+      throw ArgumentError('Invalid trusted device entry');
     }
-    final copy = (
-      id: peer.id,
-      name: peer.name,
-      key: List<int>.unmodifiable(peer.key),
-    );
+    final copy = (id: peer.id, name: peer.name, key: List<int>.unmodifiable(peer.key));
     _put(_peers, copy);
+    final cipher = _cipher;
+    if (cipher == null) return;
     _put(_pending, copy);
     final stamp = _stamp;
     final scope = _scope;
-    if (stamp == null ||
-        scope == null ||
-        await _stampFor(_executable) != stamp) {
+    if (stamp == null || scope == null || await _stampFor(_executable) != stamp) {
       _isPersistent = false;
       return;
     }
@@ -157,70 +163,63 @@ final class InstallTrustStore {
       await _ensurePrivateDirectory(_directory.parent);
       await _ensurePrivateDirectory(_directory);
       await _withFileLock(_directory, () async {
-        final envelope = await _readEnvelope(_directory);
-        if (envelope != null &&
-            (envelope.stamp != stamp ||
-                (envelope.scope != null && envelope.scope != scope))) {
-          // Запущенный ранее экземпляр не может перезаписать новые данные.
-          _isPersistent = false;
-          return;
-        }
-        final saved = envelope == null
-            ? null
-            : await _decryptState(envelope, scope, _cipher);
-        if (saved != null && saved.id != deviceId) {
-          _isPersistent = false;
-          return;
-        }
-        final merged = saved?.peers ?? <String, LanTrustedPeer>{};
-        for (final peer in _pending.values) {
-          _put(merged, peer);
-        }
-        await _writeState(
-          _directory,
-          (id: deviceId, stamp: stamp, peers: merged),
-          scope,
-          _cipher,
-        );
-        _peers
-          ..clear()
-          ..addAll(merged);
-        _pending.clear();
-        _isPersistent = true;
+        await _mergePending(stamp, scope, cipher);
       });
     } on IOException {
       _isPersistent = false;
     }
   });
 
+  /// Merges writes from other processes under the installation file lock.
+  Future<void> _mergePending(_InstallStamp stamp, String scope, InstallTrustCipher cipher) async {
+    final envelope = await _readEnvelope(_directory);
+    if (envelope != null && !envelope.matches(stamp, scope)) {
+      // An older process must never overwrite a replacement installation.
+      _isPersistent = false;
+      return;
+    }
+    final saved = envelope == null ? null : await _decryptState(envelope, scope, cipher);
+    if (saved != null && saved.id != deviceId) {
+      _isPersistent = false;
+      return;
+    }
+    final merged = saved?.peers ?? <String, LanTrustedPeer>{};
+    for (final peer in _pending.values) {
+      _put(merged, peer);
+    }
+    await _writeState(_directory, (id: deviceId, stamp: stamp, peers: merged), scope, cipher);
+    _peers
+      ..clear()
+      ..addAll(merged);
+    _pending.clear();
+    _isPersistent = true;
+  }
+
+  /// Refreshes recency and evicts the oldest peer at capacity.
   static void _put(Map<String, LanTrustedPeer> peers, LanTrustedPeer peer) {
     peers.remove(peer.id);
     peers[peer.id] = peer;
     if (peers.length > _maxPeers) peers.remove(peers.keys.first);
   }
 
+  /// Finds the enclosing macOS application package.
   static Directory? _appBundle(File executable) {
     var directory = executable.parent;
     while (directory.path != directory.parent.path) {
-      final name = directory.uri.pathSegments.lastWhere(
-        (part) => part.isNotEmpty,
-      );
+      final name = directory.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
       if (name.toLowerCase().endsWith('.app')) return directory;
       directory = directory.parent;
     }
     return null;
   }
 
+  /// Reads file identity or returns null when unavailable.
   static Future<_InstallStamp?> _stampFor(File executable) async {
     try {
       final stat = await executable.stat();
       if (stat.type == FileSystemEntityType.file) {
         return (
-          changed:
-              (Platform.isWindows
-                  ? _WindowsFileChangeTime.read(executable)
-                  : null) ??
-              stat.changed.microsecondsSinceEpoch,
+          changed: (Platform.isWindows ? _WindowsFileChangeTime.read(executable) : null) ?? stat.changed.microsecondsSinceEpoch,
           modified: stat.modified.microsecondsSinceEpoch,
           size: stat.size,
         );
@@ -231,85 +230,51 @@ final class InstallTrustStore {
     return null;
   }
 
+  /// Binds trust to an executable path and file identity.
   static String _scopeFor(File executable, _InstallStamp stamp) {
     final uri = executable.uri.toString();
     return sha256
-        .convert(
-          utf8.encode(
-            jsonEncode([
-              Platform.isWindows ? uri.toLowerCase() : uri,
-              stamp.changed,
-              stamp.modified,
-              stamp.size,
-            ]),
-          ),
-        )
+        .convert(utf8.encode(jsonEncode([Platform.isWindows ? uri.toLowerCase() : uri, stamp.changed, stamp.modified, stamp.size])))
         .toString();
   }
 
+  /// Creates a random installation identifier.
   static String _newId() {
     final random = Random.secure();
-    return base64Url
-        .encode(List.generate(16, (_) => random.nextInt(256)))
-        .substring(0, 22);
+    return base64Url.encode(List.generate(16, (_) => random.nextInt(256))).substring(0, 22);
   }
 
-  static bool _validId(String value) {
-    if (value.length != 22 || !_idPattern.hasMatch(value)) return false;
-    return base64Url.encode(base64Url.decode('$value==')) == '$value==';
-  }
-
-  static bool _validName(String name) =>
-      name.isNotEmpty &&
-      name == name.trim() &&
-      name.runes.length <= 64 &&
-      !_controls.hasMatch(name);
-
-  static bool _validKey(List<int> key) =>
-      key.length == 32 &&
-      key.every((byte) => byte >= 0 && byte <= 255) &&
-      key.any((byte) => byte != 0);
-
+  /// Creates a restricted directory and rejects unsafe entries.
   static Future<void> _ensurePrivateDirectory(Directory directory) async {
-    final type = await FileSystemEntity.type(
-      directory.path,
-      followLinks: false,
-    );
+    final type = await FileSystemEntity.type(directory.path, followLinks: false);
     if (type == FileSystemEntityType.notFound) {
       if (Platform.isWindows) {
         await directory.create();
       } else {
-        // Задаём права при создании, чтобы избежать промежутка с общим доступом.
+        // Set permissions at creation to avoid a window of shared access.
         await Process.run('/bin/mkdir', ['-m', '700', directory.path]);
       }
     }
-    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      throw const FileSystemException('Папка доверенных устройств недоступна');
+    if (await FileSystemEntity.type(directory.path, followLinks: false) != FileSystemEntityType.directory) {
+      throw const FileSystemException('Trust directory unavailable');
     }
     await _restrictMode(directory, '700');
   }
 
-  static Future<void> _restrictMode(
-    FileSystemEntity entity,
-    String mode,
-  ) async {
+  /// Applies owner-only access on systems with Unix permissions.
+  static Future<void> _restrictMode(FileSystemEntity entity, String mode) async {
     if (Platform.isWindows || (await entity.stat()).mode & 0x3f == 0) return;
     final result = await Process.run('/bin/chmod', [mode, entity.path]);
     if (result.exitCode != 0) {
-      throw const FileSystemException(
-        'Невозможно ограничить доступ к хранилищу',
-      );
+      throw const FileSystemException('Cannot restrict access to the trust store');
     }
   }
 
-  static File _entry(Directory directory, String name) =>
-      File.fromUri(directory.uri.resolve(name));
+  /// Resolves a child within the installation directory.
+  static File _entry(Directory directory, String name) => File.fromUri(directory.uri.resolve(name));
 
-  static Future<T> _withFileLock<T>(
-    Directory directory,
-    Future<T> Function() action,
-  ) async {
+  /// Runs an update under an exclusive cross-process lock.
+  static Future<T> _withFileLock<T>(Directory directory, Future<T> Function() action) async {
     final lock = _entry(directory, 'trust.lock');
     _checkFile(await FileSystemEntity.type(lock.path, followLinks: false));
     final handle = await lock.open(mode: FileMode.append);
@@ -329,13 +294,14 @@ final class InstallTrustStore {
     }
   }
 
+  /// Rejects symbolic links and non-file entries.
   static void _checkFile(FileSystemEntityType type) {
-    if (type != FileSystemEntityType.file &&
-        type != FileSystemEntityType.notFound) {
-      throw const FileSystemException('Некорректный файл доверенных устройств');
+    if (type != FileSystemEntityType.file && type != FileSystemEntityType.notFound) {
+      throw const FileSystemException('Invalid trusted device file');
     }
   }
 
+  /// Reads bounded metadata and removes obsolete plaintext records.
   static Future<_TrustEnvelope?> _readEnvelope(Directory directory) async {
     final file = _entry(directory, _storeName);
     final type = await FileSystemEntity.type(file.path, followLinks: false);
@@ -350,21 +316,12 @@ final class InstallTrustStore {
     }
 
     if (bytes.length > _maxEnvelopeBytes) {
-      throw const FileSystemException(
-        'Файл доверия превышает допустимый размер',
-      );
+      throw const FileSystemException('Trust file exceeds the size limit');
     }
     try {
       final content = jsonDecode(utf8.decode(bytes));
       switch (content) {
-        case {
-          'version': _version,
-          'executable': {
-            'changed': final int changed,
-            'modified': final int modified,
-            'size': final int size,
-          },
-        }:
+        case {'version': _version, 'executable': {'changed': final int changed, 'modified': final int modified, 'size': final int size}}:
           final scope = content['scope'];
           final sealed = content['sealed'];
           return (
@@ -373,10 +330,10 @@ final class InstallTrustStore {
             sealed: sealed is String ? sealed : null,
           );
         case {'version': 1, 'deviceId': String(), 'peers': List<Object?>()}:
-          // Удаляем незашифрованные данные предварительной версии.
+          // Discard plaintext records from pre-release installations.
           await file.delete();
         case {'version': final int version} when version >= _version:
-          throw const FileSystemException('Неизвестный формат файла доверия');
+          throw const FileSystemException('Unknown trust file format');
       }
       return null;
     } on FormatException {
@@ -384,11 +341,8 @@ final class InstallTrustStore {
     }
   }
 
-  static Future<_TrustState> _decryptState(
-    _TrustEnvelope envelope,
-    String scope,
-    InstallTrustCipher cipher,
-  ) async {
+  /// Authenticates protected state and rejects unusable payloads.
+  static Future<_TrustState> _decryptState(_TrustEnvelope envelope, String scope, InstallTrustCipher cipher) async {
     try {
       final encoded = envelope.sealed;
       if (encoded == null || envelope.scope != scope) {
@@ -398,16 +352,10 @@ final class InstallTrustStore {
       if (ciphertext.isEmpty || ciphertext.length > _maxCiphertextBytes) {
         throw const FormatException();
       }
-      final plaintext = await cipher
-          .open(scope, ciphertext)
-          .timeout(const Duration(seconds: 5));
+      final plaintext = await cipher.open(scope, ciphertext).timeout(const Duration(seconds: 5));
       if (plaintext.length > _maxPlaintextBytes) throw const FormatException();
-      if (jsonDecode(utf8.decode(plaintext))
-          case {
-            'deviceId': final String id,
-            'peers': final List<Object?> entries,
-          }
-          when _validId(id) && entries.length <= _maxPeers) {
+      if (jsonDecode(utf8.decode(plaintext)) case {'deviceId': final String id, 'peers': final List<Object?> entries}
+          when PeerIdentity.isValidId(id) && entries.length <= _maxPeers) {
         final peers = <String, LanTrustedPeer>{};
         for (final entry in entries) {
           if (_decodePeer(entry) case final peer? when peer.id != id) {
@@ -417,22 +365,18 @@ final class InstallTrustStore {
         return (id: id, stamp: envelope.stamp, peers: peers);
       }
     } catch (_) {
-      // Сообщения платформенного хранилища и содержимое файла не журналируем.
+      // Never log platform errors that might disclose protected contents.
     }
-    throw const FileSystemException('Не удалось расшифровать файл доверия');
+    throw const FileSystemException('Could not decrypt trust file');
   }
 
+  /// Checks device identity and key encoding before admitting a record.
   static LanTrustedPeer? _decodePeer(Object? entry) {
-    if (entry
-        case {
-          'id': final String id,
-          'name': final String name,
-          'key': final String encoded,
-        }
-        when _validId(id) && _validName(name) && encoded.length == 44) {
+    if (entry case {'id': final String id, 'name': final String name, 'key': final String encoded}
+        when PeerIdentity.isValidId(id) && PeerIdentity.isValidName(name) && encoded.length == 44) {
       try {
         final key = base64Url.decode(encoded);
-        if (_validKey(key) && base64Url.encode(key) == encoded) {
+        if (PeerIdentity.isValidKey(key) && base64Url.encode(key) == encoded) {
           return (id: id, name: name, key: List<int>.unmodifiable(key));
         }
       } on FormatException {
@@ -442,42 +386,29 @@ final class InstallTrustStore {
     return null;
   }
 
-  static Future<void> _writeState(
-    Directory directory,
-    _TrustState state,
-    String scope,
-    InstallTrustCipher cipher,
-  ) async {
+  /// Replaces the trust file only after fully writing the protected state.
+  static Future<void> _writeState(Directory directory, _TrustState state, String scope, InstallTrustCipher cipher) async {
     final plaintext = Uint8List.fromList(
       utf8.encode(
         jsonEncode({
           'deviceId': state.id,
           'peers': [
-            for (final peer in state.peers.values)
-              {
-                'id': peer.id,
-                'name': peer.name,
-                'key': base64Url.encode(peer.key),
-              },
+            for (final peer in state.peers.values) {'id': peer.id, 'name': peer.name, 'key': base64Url.encode(peer.key)},
           ],
         }),
       ),
     );
     if (plaintext.length > _maxPlaintextBytes) {
-      throw const FileSystemException(
-        'Файл доверия превышает допустимый размер',
-      );
+      throw const FileSystemException('Trust file exceeds the size limit');
     }
     final Uint8List ciphertext;
     try {
-      ciphertext = await cipher
-          .seal(scope, plaintext)
-          .timeout(const Duration(seconds: 5));
+      ciphertext = await cipher.seal(scope, plaintext).timeout(const Duration(seconds: 5));
     } catch (_) {
-      throw const FileSystemException('Не удалось зашифровать файл доверия');
+      throw const FileSystemException('Could not encrypt trust file');
     }
     if (ciphertext.isEmpty || ciphertext.length > _maxCiphertextBytes) {
-      throw const FileSystemException('Недопустимый размер файла доверия');
+      throw const FileSystemException('Invalid trust file size');
     }
 
     final stage = await directory.createTemp('write-');
@@ -486,11 +417,7 @@ final class InstallTrustStore {
       await draft.writeAsString(
         jsonEncode({
           'version': _version,
-          'executable': {
-            'changed': state.stamp.changed,
-            'modified': state.stamp.modified,
-            'size': state.stamp.size,
-          },
+          'executable': {'changed': state.stamp.changed, 'modified': state.stamp.modified, 'size': state.stamp.size},
           'scope': scope,
           'sealed': base64Url.encode(ciphertext),
         }),
@@ -500,99 +427,6 @@ final class InstallTrustStore {
       await draft.rename(_entry(directory, _storeName).path);
     } finally {
       await stage.delete(recursive: true);
-    }
-  }
-}
-
-final class _WindowsFileBasicInfo extends ffi.Struct {
-  @ffi.Int64()
-  external int creationTime;
-  @ffi.Int64()
-  external int lastAccessTime;
-  @ffi.Int64()
-  external int lastWriteTime;
-  @ffi.Int64()
-  external int changeTime;
-  @ffi.Uint32()
-  external int fileAttributes;
-}
-
-abstract final class _WindowsFileChangeTime {
-  static const _fileReadAttributes = 0x80;
-  static const _shareReadWriteDelete = 0x01 | 0x02 | 0x04;
-  static const _openExisting = 3;
-  static const _fileBasicInfo = 0;
-  static const _invalidHandle = -1;
-
-  static final _kernel = ffi.DynamicLibrary.open('kernel32.dll');
-  static final _open = _kernel
-      .lookupFunction<
-        ffi.IntPtr Function(
-          ffi.Pointer<Utf16>,
-          ffi.Uint32,
-          ffi.Uint32,
-          ffi.Pointer<ffi.Void>,
-          ffi.Uint32,
-          ffi.Uint32,
-          ffi.IntPtr,
-        ),
-        int Function(
-          ffi.Pointer<Utf16>,
-          int,
-          int,
-          ffi.Pointer<ffi.Void>,
-          int,
-          int,
-          int,
-        )
-      >('CreateFileW');
-  static final _fileInformation = _kernel
-      .lookupFunction<
-        ffi.Int32 Function(
-          ffi.IntPtr,
-          ffi.Int32,
-          ffi.Pointer<_WindowsFileBasicInfo>,
-          ffi.Uint32,
-        ),
-        int Function(int, int, ffi.Pointer<_WindowsFileBasicInfo>, int)
-      >('GetFileInformationByHandleEx');
-  static final _close = _kernel
-      .lookupFunction<ffi.Int32 Function(ffi.IntPtr), int Function(int)>(
-        'CloseHandle',
-      );
-
-  /// На Windows FileStat.changed вернёт время создания, которое может
-  /// сохраниться при замене файла. Читаем ChangeTime напрямую.
-  static int? read(File executable) {
-    try {
-      return using((arena) {
-        final path = executable.path.toNativeUtf16(allocator: arena);
-        final handle = _open(
-          path,
-          _fileReadAttributes,
-          _shareReadWriteDelete,
-          ffi.nullptr,
-          _openExisting,
-          0,
-          0,
-        );
-        if (handle == _invalidHandle) return null;
-        try {
-          final info = arena<_WindowsFileBasicInfo>();
-          final success = _fileInformation(
-            handle,
-            _fileBasicInfo,
-            info,
-            ffi.sizeOf<_WindowsFileBasicInfo>(),
-          );
-          final changed = info.ref.changeTime;
-          return success != 0 && changed > 0 ? changed : null;
-        } finally {
-          _close(handle);
-        }
-      });
-    } on ArgumentError {
-      return null;
     }
   }
 }

@@ -2,34 +2,47 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import 'desktop_controller.dart';
+import '../desktop/desktop_controller.dart';
+import '../l10n/strings.dart';
 
+/// Maps local input to the visible remote image.
 class RemoteInputSurface extends StatefulWidget {
   const RemoteInputSurface({required this.controller, super.key});
 
+  /// Destination for normalized input events.
   final DesktopController controller;
 
   @override
   State<RemoteInputSurface> createState() => _RemoteInputSurfaceState();
 }
 
-class _RemoteInputSurfaceState extends State<RemoteInputSurface>
-    with WidgetsBindingObserver {
-  static const _buttons = [
-    kPrimaryMouseButton,
-    kSecondaryMouseButton,
-    kMiddleMouseButton,
-  ];
+/// Tracks pressed input across focus and session changes.
+class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBindingObserver {
+  /// Supported Flutter pointer button masks.
+  static const _buttons = [kPrimaryMouseButton, kSecondaryMouseButton, kMiddleMouseButton];
 
-  final _focus = FocusNode(debugLabel: 'Удалённый рабочий стол');
+  /// Keyboard focus associated with the remote view.
+  final _focus = FocusNode(debugLabel: 'Remote desktop');
+
+  /// Physical keys currently held on the host.
   final _pressedKeys = <int>{};
+
+  /// Last normalized position available for button releases.
   Offset _lastPosition = Offset.zero;
+
+  /// Buttons currently held on the host.
   int _pressedButtons = 0;
+
+  /// Locally held buttons ignored until released.
   int _suppressedButtons = 0;
+
+  /// Whether the local application can receive input.
   bool _isWindowActive = true;
 
+  /// Current destination for remote commands.
   DesktopController get _controller => widget.controller;
 
+  /// Whether the focused view may send input.
   bool get _acceptsInput => _controller.isConnected && _isWindowActive;
 
   @override
@@ -56,9 +69,9 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
   Widget build(BuildContext context) {
     final aspectRatio = _controller.remoteAspectRatio;
     if (aspectRatio == null || !aspectRatio.isFinite || aspectRatio <= 0) {
-      return const ColoredBox(
-        color: Color(0xFF08070D),
-        child: Center(child: Text('Ожидание изображения…')),
+      return ColoredBox(
+        color: const Color(0xFF08070D),
+        child: Center(child: Text(context.strings.waitingVideo)),
       );
     }
 
@@ -67,17 +80,13 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
       child: Center(
         child: AspectRatio(
           aspectRatio: aspectRatio,
-          child: LayoutBuilder(
-            builder: (context, constraints) => _buildInputTarget(
-              constraints.biggest,
-              _controller.buildSurface(),
-            ),
-          ),
+          child: LayoutBuilder(builder: (context, constraints) => _buildInputTarget(constraints.biggest, _controller.buildSurface())),
         ),
       ),
     );
   }
 
+  /// Aligns the interactive region with the rendered video.
   Widget _buildInputTarget(Size size, Widget surface) => Focus(
     focusNode: _focus,
     onFocusChange: (hasFocus) {
@@ -104,6 +113,7 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
     ),
   );
 
+  /// Converts local events to positions within the remote image.
   void _handlePointer(PointerEvent event, Size size) {
     if (!_acceptsInput || size.isEmpty) return;
     if (!(Offset.zero & size).contains(event.localPosition)) {
@@ -111,10 +121,7 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
       _updateButtons(0, _lastPosition);
       return;
     }
-    final position = Offset(
-      event.localPosition.dx / size.width,
-      event.localPosition.dy / size.height,
-    );
+    final position = Offset(event.localPosition.dx / size.width, event.localPosition.dy / size.height);
     _lastPosition = position;
     if (event is PointerHoverEvent || event is PointerMoveEvent) {
       _controller.pointerMove(position.dx, position.dy);
@@ -123,27 +130,20 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
     _updateButtons(event.buttons & ~_suppressedButtons, position);
   }
 
+  /// Sends only button transitions since the previous event.
   void _updateButtons(int next, Offset position) {
     final changed = _pressedButtons ^ next;
     for (final button in _buttons) {
       if (changed & button != 0) {
-        _controller.pointerButton(
-          button,
-          next & button != 0,
-          position.dx,
-          position.dy,
-        );
+        _controller.pointerButton(button, next & button != 0, position.dx, position.dy);
       }
     }
-    _pressedButtons =
-        next &
-        (kPrimaryMouseButton | kSecondaryMouseButton | kMiddleMouseButton);
+    _pressedButtons = next & (kPrimaryMouseButton | kSecondaryMouseButton | kMiddleMouseButton);
   }
 
+  /// Handles local escape shortcuts and forwards physical keys.
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (!_acceptsInput ||
-        _controller.isFullscreen &&
-            event.logicalKey == LogicalKeyboardKey.escape) {
+    if (!_acceptsInput || _controller.isFullscreen && event.logicalKey == LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
 
@@ -161,9 +161,7 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
     final usage = event.physicalKey.usbHidUsage;
     // Flutter may synthesize a press during focus synchronization. Only a
     // physical press starts a remote key, but synthetic releases can clear it.
-    if (event is KeyDownEvent &&
-        !event.synthesized &&
-        _pressedKeys.add(usage)) {
+    if (event is KeyDownEvent && !event.synthesized && _pressedKeys.add(usage)) {
       _controller.key(usage, true);
     } else if (event is KeyRepeatEvent && _pressedKeys.contains(usage)) {
       _controller.key(usage, true);
@@ -173,6 +171,7 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface>
     return KeyEventResult.handled;
   }
 
+  /// Clears remote input when local control ends.
   void _releaseInput() {
     if (_pressedButtons == 0 && _pressedKeys.isEmpty) return;
     _suppressedButtons |= _pressedButtons;

@@ -1,32 +1,51 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
-import 'desktop_controller.dart';
+import '../desktop/desktop_controller.dart';
+import '../l10n/strings.dart';
 import 'desktop_workspace.dart';
 import 'host_invitation_dialog.dart';
+import 'pairing_approval_dialog.dart';
 import 'pairing_dialog.dart';
 import 'remote_desktop_view.dart';
 
+/// Switches between the device workspace and the active remote desktop.
 class DesktopPage extends StatefulWidget {
-  const DesktopPage({required this.controller, super.key});
+  const DesktopPage({required this.controller, required this.languageMenu, super.key});
 
+  /// Source of session state and user commands.
   final DesktopController controller;
+
+  /// Language selector for the workspace header.
+  final Widget languageMenu;
 
   @override
   State<DesktopPage> createState() => _DesktopPageState();
 }
 
+/// Owns transient commands and incoming approval prompts.
 class _DesktopPageState extends State<DesktopPage> {
-  String? _commandError;
+  /// Latest local failure that takes precedence over session feedback.
+  DesktopStatus? _commandError;
+
+  /// Whether workspace commands should be disabled.
   bool _isCommandInProgress = false;
+
+  /// Route associated with the current approval request.
   DialogRoute<bool>? _pairingPrompt;
-  ({String name, String code})? _shownPairingRequest;
+
+  /// Request represented by the displayed prompt.
+  PairingRequest? _shownPairingRequest;
+
+  /// Controller to which the current decision belongs.
   DesktopController? _pairingOwner;
+
+  /// Whether a post-frame prompt update is already pending.
   bool _pairingUpdateScheduled = false;
 
+  /// Current command target after widget replacement.
   DesktopController get _controller => widget.controller;
 
   @override
@@ -55,7 +74,7 @@ class _DesktopPageState extends State<DesktopPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _controller,
     builder: (context, _) {
-      final status = _commandError ?? _controller.statusMessage;
+      final status = (_commandError ?? _controller.statusMessage)?.describe(context.strings);
       return Scaffold(
         body: _controller.isConnected
             ? RemoteDesktopView(
@@ -63,22 +82,16 @@ class _DesktopPageState extends State<DesktopPage> {
                 controller: _controller,
                 status: status,
                 onDisconnect: () => unawaited(_run(_controller.disconnect)),
-                onFullscreen: () => unawaited(
-                  _run(
-                    () => _controller.setFullscreen(!_controller.isFullscreen),
-                  ),
-                ),
-                onStopHosting: _isCommandInProgress
-                    ? null
-                    : () => unawaited(_run(_controller.stopHosting)),
+                onFullscreen: () => unawaited(_run(() => _controller.setFullscreen(!_controller.isFullscreen))),
+                onStopHosting: _isCommandInProgress ? null : () => unawaited(_run(_controller.stopHosting)),
               )
             : DesktopWorkspace(
+                languageMenu: widget.languageMenu,
                 controller: _controller,
                 status: status,
                 onAddDevice: () => unawaited(_openPairing()),
                 onSelectDevice: (device) => unawaited(_selectDevice(device)),
-                onConfigureDevice: (device) =>
-                    unawaited(_openPairing(device: device)),
+                onConfigureDevice: (device) => unawaited(_openPairing(device: device)),
                 isBusy: _isCommandInProgress,
                 onToggleHosting: _toggleHosting,
                 onOpenInvitation: _openHostInvitation,
@@ -87,26 +100,27 @@ class _DesktopPageState extends State<DesktopPage> {
     },
   );
 
-  Future<void> _openPairing({({String name, String address})? device}) =>
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => PairingDialog(controller: _controller, device: device),
-      );
+  /// Opens manual pairing or settings for a discovered device.
+  Future<void> _openPairing({DiscoveredPeer? device}) => showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => PairingDialog(controller: _controller, device: device),
+  );
 
-  Future<void> _selectDevice(({String name, String address}) device) async {
+  /// Connects trusted hosts directly and opens pairing for unfamiliar hosts.
+  Future<void> _selectDevice(DiscoveredPeer device) async {
     if (!_controller.isTrustedDiscovered(device.address)) {
       await _openPairing(device: device);
       return;
     }
 
     final size = View.of(context).display.size;
-    final desktop = viewerStreamProfile(width: size.width, height: size.height);
+    final desktop = StreamGeometry.viewerDesktop(width: size.width, height: size.height);
     await _run(() async {
       var needsConfirmation = false;
       await _controller.connectDiscovered(
         device.address,
-        desktopSize: (width: desktop.width, height: desktop.height),
+        desktopSize: desktop,
         confirm: (_) async {
           needsConfirmation = true;
           return false;
@@ -114,12 +128,13 @@ class _DesktopPageState extends State<DesktopPage> {
       );
       if (!mounted || _controller.isConnected) return;
       final message = needsConfirmation
-          ? 'Доверие к этому ПК нужно подтвердить заново.'
-          : _controller.statusMessage ?? 'Не удалось подключиться';
+          ? const DesktopStatus(DesktopEvent.renewTrust)
+          : _controller.statusMessage ?? const DesktopStatus(DesktopEvent.connectFailed);
       setState(() => _commandError = message);
     });
   }
 
+  /// Defers navigation until the current frame has completed.
   void _schedulePairingPrompt() {
     if (_pairingUpdateScheduled) return;
     _pairingUpdateScheduled = true;
@@ -129,11 +144,11 @@ class _DesktopPageState extends State<DesktopPage> {
     });
   }
 
+  /// Replaces stale prompts and delivers replies only to their original owner.
   void _syncPairingPrompt() {
     final controller = _controller;
     final request = controller.pairingRequest;
-    if (identical(_pairingOwner, controller) &&
-        _shownPairingRequest == request) {
+    if (identical(_pairingOwner, controller) && _shownPairingRequest == request) {
       return;
     }
 
@@ -146,81 +161,24 @@ class _DesktopPageState extends State<DesktopPage> {
     }
     if (request == null) return;
 
-    var code = '';
     final route = DialogRoute<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) {
-          final matches = code == request.code;
-          return PopScope(
-            canPop: false,
-            child: AlertDialog(
-              title: const Text('Запрос на подключение'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('${request.name} запрашивает доступ к этому ПК.'),
-                  const SizedBox(height: 12),
-                  const Text('Введите код, показанный на другом ПК.'),
-                  const SizedBox(height: 8),
-                  TextField(
-                    autofocus: true,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    keyboardType: TextInputType.number,
-                    textInputAction: TextInputAction.go,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(6),
-                    ],
-                    onChanged: (value) => update(() => code = value),
-                    onSubmitted: (value) {
-                      if (value == request.code) {
-                        Navigator.of(context).pop(true);
-                      }
-                    },
-                    decoration: InputDecoration(
-                      labelText: 'Код сопряжения',
-                      errorText: code.length == 6 && !matches
-                          ? 'Код не совпадает'
-                          : null,
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: const Text('Отклонить'),
-                ),
-                FilledButton(
-                  onPressed: matches
-                      ? () => Navigator.of(context).pop(true)
-                      : null,
-                  child: const Text('Разрешить'),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+      builder: (_) => PairingApprovalDialog(request: request),
     );
     _pairingPrompt = route;
     unawaited(
       Navigator.of(context, rootNavigator: true).push(route).then((approved) {
         if (!mounted || !identical(_pairingPrompt, route)) return;
         _pairingPrompt = null;
-        if (approved != null &&
-            identical(_controller, controller) &&
-            controller.pairingRequest == request) {
+        if (approved != null && identical(_controller, controller) && controller.pairingRequest == request) {
           controller.decidePairing(approved);
         }
       }),
     );
   }
 
+  /// Changes incoming availability and presents startup failures.
   void _toggleHosting() {
     if (_controller.hostInvitation != null) {
       unawaited(_run(_controller.stopHosting));
@@ -234,14 +192,9 @@ class _DesktopPageState extends State<DesktopPage> {
           await showDialog<void>(
             context: context,
             builder: (context) => AlertDialog(
-              title: const Text('Не удалось включить приём'),
-              content: Text(message),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Закрыть'),
-                ),
-              ],
+              title: Text(context.strings.hostingFailed),
+              content: Text(message.describe(context.strings)),
+              actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(context.strings.close))],
             ),
           );
         }
@@ -249,6 +202,7 @@ class _DesktopPageState extends State<DesktopPage> {
     );
   }
 
+  /// Opens the invitation while a broadcast is active.
   void _openHostInvitation() {
     if (_controller.hostInvitation == null) return;
     unawaited(
@@ -259,6 +213,7 @@ class _DesktopPageState extends State<DesktopPage> {
     );
   }
 
+  /// Tracks command completion and displays unexpected failures.
   Future<void> _run(Future<void> Function() command) async {
     if (_isCommandInProgress) return;
     setState(() {
@@ -268,7 +223,7 @@ class _DesktopPageState extends State<DesktopPage> {
     try {
       await command();
     } on Exception catch (error) {
-      if (mounted) setState(() => _commandError = error.toString());
+      if (mounted) setState(() => _commandError = DesktopStatus(DesktopEvent.commandFailed, error: error));
     } finally {
       if (mounted) setState(() => _isCommandInProgress = false);
     }

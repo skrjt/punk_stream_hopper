@@ -1,0 +1,55 @@
+cmake_minimum_required(VERSION 3.14)
+project(psh_windows_tests LANGUAGES CXX)
+
+enable_testing()
+
+add_executable(hevc_capture_test hevc_capture_test.cpp ../hevc_capture.cpp)
+target_include_directories(hevc_capture_test PRIVATE ..)
+target_compile_features(hevc_capture_test PRIVATE cxx_std_17)
+target_compile_definitions(hevc_capture_test PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(hevc_capture_test PRIVATE
+  user32 d3d11 dxgi dxguid mfplat mfuuid ole32 strmiids)
+add_test(NAME hevc_capture_test COMMAND hevc_capture_test)
+
+option(PSH_TEST_HARDWARE_ENCODER "Require a hardware HEVC encoder at 1080p120" OFF)
+if(PSH_TEST_HARDWARE_ENCODER)
+  add_test(NAME hevc_hardware_test COMMAND hevc_capture_test --hardware)
+  set_tests_properties(hevc_hardware_test PROPERTIES TIMEOUT 15)
+endif()
+
+add_executable(input_mapping_test input_mapping_test.cpp ../input_mapping.cpp)
+add_executable(desktop_input_test desktop_input_test.cpp ../desktop_input.cpp)
+add_executable(fullscreen_window_test
+  fullscreen_window_test.cpp ../fullscreen_window.cpp)
+target_link_libraries(desktop_input_test PRIVATE user32)
+target_link_libraries(fullscreen_window_test PRIVATE user32)
+
+foreach(test_target IN ITEMS input_mapping_test desktop_input_test fullscreen_window_test)
+  target_include_directories(${test_target} PRIVATE ..)
+  target_compile_features(${test_target} PRIVATE cxx_std_17)
+  if(MSVC)
+    target_compile_options(${test_target} PRIVATE /utf-8 /WX)
+  endif()
+  add_test(NAME ${test_target} COMMAND ${test_target})
+endforeach()
+
+set(PUNK_HEVC_FIXTURE "" CACHE FILEPATH "Motion HEVC Annex B fixture for the native texture test")
+set(PUNK_HEVC_TEST_FPS 60 CACHE STRING "Frame rate target for the native texture test")
+set(PUNK_HEVC_LIMITED_RANGE_FIXTURE "" CACHE FILEPATH "Limited-range HEVC grayscale bars")
+set(PUNK_HEVC_FULL_RANGE_FIXTURE "" CACHE FILEPATH "Full-range HEVC grayscale bars")
+if(PUNK_HEVC_FIXTURE OR (PUNK_HEVC_LIMITED_RANGE_FIXTURE AND PUNK_HEVC_FULL_RANGE_FIXTURE))
+  set(flutter_headers "${CMAKE_CURRENT_SOURCE_DIR}/../../flutter/ephemeral")
+  add_executable(native_hevc_texture_test native_hevc_texture_test.cpp ../native_hevc_decoder.cpp)
+  target_include_directories(native_hevc_texture_test PRIVATE .. "${flutter_headers}")
+  target_compile_features(native_hevc_texture_test PRIVATE cxx_std_17)
+  target_compile_definitions(native_hevc_texture_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(native_hevc_texture_test PRIVATE d3d11 dxgi dxguid mfplat mfuuid ole32)
+endif()
+if(PUNK_HEVC_FIXTURE)
+  add_test(NAME native_hevc_texture_test COMMAND native_hevc_texture_test
+    "${PUNK_HEVC_FIXTURE}" "${PUNK_HEVC_TEST_FPS}")
+endif()
+if(PUNK_HEVC_LIMITED_RANGE_FIXTURE AND PUNK_HEVC_FULL_RANGE_FIXTURE)
+  add_test(NAME native_hevc_luma_test COMMAND native_hevc_texture_test
+    --luma "${PUNK_HEVC_LIMITED_RANGE_FIXTURE}" "${PUNK_HEVC_FULL_RANGE_FIXTURE}")
+endif()
