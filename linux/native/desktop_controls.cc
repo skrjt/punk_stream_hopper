@@ -20,6 +20,33 @@ void Reject(FlMethodCall* call, const char* code) {
   fl_method_call_respond_error(call, code, nullptr, nullptr, nullptr);
 }
 
+// Connecting a datagram socket asks the kernel to select the outgoing
+// interface without sending a packet or opening a second signaling stream.
+void RouteSource(FlMethodCall* call, FlValue* args) {
+  auto* host = Field(args, "host", FL_VALUE_TYPE_STRING);
+  auto* port = Field(args, "port", FL_VALUE_TYPE_INT);
+  if (!host || !port || fl_value_get_int(port) <= 0 ||
+      fl_value_get_int(port) > 65535) {
+    return Reject(call, "linux_route");
+  }
+  g_autoptr(GInetAddress) ip = g_inet_address_new_from_string(fl_value_get_string(host));
+  if (!ip || g_inet_address_get_family(ip) != G_SOCKET_FAMILY_IPV4) {
+    return Reject(call, "linux_route");
+  }
+  g_autoptr(GSocketAddress) peer = g_inet_socket_address_new(ip, fl_value_get_int(port));
+  g_autoptr(GSocket) socket = g_socket_new(
+      G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_DATAGRAM, G_SOCKET_PROTOCOL_UDP, nullptr);
+  if (!socket || !g_socket_connect(socket, peer, nullptr, nullptr)) {
+    return Reject(call, "linux_route");
+  }
+  g_autoptr(GSocketAddress) local = g_socket_get_local_address(socket, nullptr);
+  if (!G_IS_INET_SOCKET_ADDRESS(local)) return Reject(call, "linux_route");
+  g_autofree char* address = g_inet_address_to_string(
+      g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(local)));
+  g_autoptr(FlValue) result = fl_value_new_string(address);
+  fl_method_call_respond_success(call, result, nullptr);
+}
+
 // WebRTC initializes PulseAudio even for a video-only session.
 bool CanConnectToAudioServer(pa_mainloop* loop, pa_context* context) {
   const auto deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
@@ -107,6 +134,8 @@ void DesktopControls::Handle(FlMethodCall* call) {
     }
   } else if (strcmp(name, "checkAudioServer") == 0) {
     return CheckAudioServer(call);
+  } else if (strcmp(name, "routeSource") == 0) {
+    return RouteSource(call, args);
   } else if (strcmp(name, "prepareHosting") == 0) {
     return Prepare(call, false);
   } else if (strcmp(name, "pinInputTarget") == 0) {

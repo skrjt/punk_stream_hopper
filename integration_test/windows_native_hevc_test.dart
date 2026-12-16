@@ -7,9 +7,12 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:punk_stream_hopper/media/desktop_media.dart';
+import 'package:punk_stream_hopper/platform/linux_hevc_surface.dart';
 import 'package:punk_stream_hopper/platform/native_hevc_controls.dart';
 
 const _fixture = String.fromEnvironment('PUNK_HEVC_TEST_FIXTURE');
+const _width = int.fromEnvironment('PUNK_HEVC_TEST_WIDTH', defaultValue: 5120);
+const _height = int.fromEnvironment('PUNK_HEVC_TEST_HEIGHT', defaultValue: 1440);
 const _fps = int.fromEnvironment('PUNK_HEVC_TEST_FPS', defaultValue: 60);
 const _directTcp = bool.fromEnvironment('PUNK_HEVC_TEST_DIRECT_TCP');
 const _appTcp = bool.fromEnvironment('PUNK_HEVC_TEST_APP_TCP');
@@ -24,10 +27,35 @@ const _events = MethodChannel('punk_macos/native_hevc_frames');
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   group('$NativeHevcDecoder', () {
+    testWidgets('Linux accepts two consecutive frames while the viewport changes', (tester) async {
+      await tester.runAsync(() async {
+        final frames = _Hevc.readAccessUnits(File(_fixture).readAsBytesSync());
+        final decoder = NativeHevcDecoder.current!;
+        final id = await decoder.createNativeHevcDecoder(width: _width, height: _height, fps: _fps, nativeSurface: true);
+        const channel = MethodChannel('punk_stream_hopper/linux/hevc_decoder');
+        Future<bool> push(int index) => decoder.pushNativeHevcFrame(
+          textureId: id,
+          data: frames[index % frames.length].data,
+          timestampUs: index * _interval ~/ _fps,
+          keyFrame: frames[index % frames.length].keyFrame,
+        );
+        try {
+          var index = 0;
+          for (final (width, height) in [(_width, _height), (_width * 3 ~/ 4, _height * 3 ~/ 4), (853, 241), (_width, _height)]) {
+            await channel.invokeMethod<bool>('setNativeHevcViewport', {'textureId': id, 'x': 0, 'y': 0, 'width': width, 'height': height});
+            final results = await Future.wait([push(index++), push(index++)]);
+            expect(results, everyElement(isTrue));
+          }
+        } finally {
+          await decoder.closeNativeHevcDecoder(id);
+        }
+      });
+    }, skip: !Platform.isLinux || _fps <= 60 || _fixture.isEmpty || _directTcp || _appTcp);
+
     final transport = _directTcp || _appTcp ? 'Direct TCP' : 'SCTP';
     testWidgets(
-      '$transport sends 5120 × 1440 HEVC '
-      'at a target of $_fps FPS to a D3D11VA texture',
+      '$transport sends $_width × $_height HEVC '
+      'at a target of $_fps FPS to a native texture',
       (tester) async {
         final frames = _Hevc.readAccessUnits(File(_fixture).readAsBytesSync());
         if (_directTcp) {
@@ -117,10 +145,10 @@ void main() {
             client = viewer;
             debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
             try {
-              host = await const DesktopMedia(screen: (sourceId: '1', width: 5120, height: 1440)).accept(
+              host = await const DesktopMedia(screen: (sourceId: '1', width: _width, height: _height)).accept(
                 viewer.offer,
-                width: 5120,
-                height: 1440,
+                width: _width,
+                height: _height,
                 fps: _fps,
                 directTcpAddress: _appTcp ? InternetAddress.loopbackIPv4 : null,
                 onInput: (_) {},
@@ -131,7 +159,7 @@ void main() {
             }
             await viewer.complete(host!.answer);
             await viewer.waitUntilReady();
-            expect(viewer.aspectRatio, closeTo(5120 / 1440, 0.0001));
+            expect(viewer.aspectRatio, closeTo(_width / _height, 0.0001));
             if (_appTcp && (_dropTcpSetup || _blockTcpSetup)) {
               expect(droppedOpen, isTrue);
               expect(droppedTicket, isTrue);
@@ -147,7 +175,7 @@ void main() {
             ),
           );
           await tester.pump();
-          expect(find.byType(Texture), findsOneWidget);
+          expect(find.byType(Platform.isLinux && _fps > 60 ? LinuxHevcSurface : Texture), findsOneWidget);
 
           await tester.runAsync(() async {
             final firstFrame = index;
@@ -168,7 +196,8 @@ void main() {
               '${stats.averageDecodeMs?.toStringAsFixed(2)} ms, '
               '${keyFrameRequests - initialRequests} keyframe requests',
             );
-            expect(stats.decoderImplementation, 'D3D11VA');
+            expect(stats.decoderImplementation, Platform.isLinux ? 'FFmpeg HEVC' : 'D3D11VA');
+            expect((stats.width, stats.height), (_width, _height));
             expect(stats.fps, greaterThan(0));
             if (_appTcp && _blockTcpSetup) {
               expect(stats.candidateProtocol, isNot('tcp-direct'));
@@ -214,7 +243,7 @@ void main() {
           }
         }
       },
-      skip: !Platform.isWindows || _fixture.isEmpty,
+      skip: !(Platform.isWindows || Platform.isLinux) || _fixture.isEmpty,
       timeout: const Timeout(Duration(minutes: 2)),
     );
   });
@@ -263,7 +292,7 @@ abstract final class _Hevc {
         source.setOption(SocketOption.tcpNoDelay, true);
         final target = await accept;
         try {
-          final texture = await controls.createNativeHevcDecoder(width: 5120, height: 1440, fps: _fps);
+          final texture = await controls.createNativeHevcDecoder(width: _width, height: _height, fps: _fps);
           return (source: source, target: target, texture: texture);
         } catch (_) {
           source.destroy();

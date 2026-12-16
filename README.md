@@ -36,7 +36,7 @@ sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-13-de
   libxcb1-dev libxcb-shm0-dev libxfixes-dev libxext-dev libyuv-dev
 ```
 
-Installing libyuv before configuring the build accelerates full-size color conversion. Without it PSH uses FFmpeg. For the Ubuntu 24.04 release with libyuv, install the runtime dependencies on a desktop with a Pulse server.
+Installing libyuv before configuring the build accelerates scaling and color conversion. Without it PSH uses FFmpeg. For the Ubuntu 24.04 release with libyuv, install the runtime dependencies on a desktop with a Pulse server.
 
 ```sh
 sudo apt install libgtk-3-0t64 libxtst6 libpulse0 libavcodec60 libavutil58 \
@@ -69,7 +69,11 @@ By default, the requested desktop matches the physical pixel dimensions of the m
 
 Select **90 FPS** or **120 FPS** when connecting to request native HEVC. You can also match the viewer monitor refresh rate. Both computers must support the codec. If the capability check fails, PSH uses standard WebRTC at up to 60 FPS. Native HEVC keeps the selected profile until reconnection. Check the negotiated codec and actual FPS in the statistics overlay. A 120 FPS target requires a fast source, encoder, network and decoder. A 120 Hz or faster viewer display is needed to see every frame.
 
+On a PSH virtual Mac display running at 90 or 120 Hz, a faint 2 × 2 point animation in the lower-left corner keeps capture active during pauses. This reduces the delay when motion resumes. The animation ignores clicks and ends with capture. Continuous streaming uses more bandwidth and power on idle desktops. The encoder allows up to 60 Mbps on wide desktops and spaces periodic keyframes up to six seconds apart. A decoder can still request immediate recovery.
+
 Standard WebRTC lets you change the video size and frame rate during a session. Automatic quality drops the target to 30 FPS under sustained network pressure and restores up to 60 FPS as conditions improve. An optional setting caps background sessions at 15 FPS.
+
+For a 5120 × 1440 Mac desktop on a smaller Linux monitor, choose **Virtual primary without mirroring**, set **Desktop resolution** to **5120 × 1440**, select the desktop size for video and choose **120 FPS**. Check both dimensions in the overlay. On Wayland, the viewer decodes the full stream and scales the YUV image to the visible area before color conversion. The Linux decoder can accept one following frame while GTK is displaying the previous one. At high refresh rates on Wayland, GTK can keep one extra decoded frame for jitter. It skips that frame if it is older than 11.1 ms at 120 FPS. The FPS counter measures frames ready for display. A compositor can still skip a refresh.
 
 The overlay shows the host desktop size, requested video size, received frame size, negotiated codec and actual frame rate. WebRTC statistics include jitter and packet loss.
 
@@ -94,14 +98,16 @@ Use an active, unlocked session. Access before login, FileVault, locked sessions
 PSH negotiates the transport automatically. The LAN-only option restricts the connection to local addresses on both peers. If a VPN blocks the subnet, enable LAN access in the VPN settings.
 
 - **Mac host to Windows viewer** — PSH checks the host and decoder capabilities. Native HEVC uses ScreenCaptureKit, VideoToolbox and D3D11VA. Windows waits for the shared GPU texture through a DXGI event and uses the decoder's luminance range. When the first three IPv4 octets match, PSH prefers direct TCP for video. If that path fails, HEVC travels over the encrypted WebRTC data channel. Older hosts and viewers without hardware decoding use standard WebRTC.
-- **Linux as host or viewer** — Standard WebRTC prefers H.264 and low latency. For 90 or 120 FPS, PSH sends native HEVC over an encrypted WebRTC data channel. Linux captures the existing X11 desktop using MIT-SHM and XFixes. FFmpeg tries NVENC, then libx265. The viewer tries VAAPI and can decode in software. System FFmpeg libraries must match the release build. See the [Linux measurements](docs/streaming-experiments.md#linux-streaming).
+- **Linux as host or viewer** — Standard WebRTC prefers H.264 and low latency. For 90 or 120 FPS, Linux viewers prefer direct TCP for native HEVC when the first three IPv4 octets match. If unavailable, video uses the encrypted WebRTC data channel. Linux captures the existing X11 desktop using MIT-SHM and XFixes. FFmpeg tries NVENC, then libx265. At high frame rates the viewer starts with CPU decoding and tries VAAPI if decoding and conversion exceed the frame budget. On Wayland, GTK draws these frames behind the Flutter controls at the monitor's refresh rate. X11 uses a Flutter texture. System FFmpeg libraries must match the release build.
 - **Windows host** — Standard WebRTC supports sharing the primary display. High frame rates require an unrotated primary display, DXGI Desktop Duplication and a hardware HEVC encoder available through Media Foundation. A separate hardware cursor may be absent from the captured image. The Mac viewer uses VideoToolbox for native HEVC.
 
 | Setting | Effect |
 | --- | --- |
 | `PUNK_ADAPTIVE_PLAYOUT=1` | Enables adaptive buffering on Windows and Linux. The default favors low latency. To build with this option, run `fvm flutter build windows --release --dart-define=PUNK_ADAPTIVE_PLAYOUT=true`. |
 | `--dart-define=PUNK_MACOS_VIDEO_BITRATE_FLOOR=false` | Restores the WebRTC bitrate floor at build time on macOS. By default the host requests at least 10 Mbps. Actual bitrate varies with motion and network conditions. |
+| `PUNK_HEVC_KEEP_REFRESH=0` | Disables continuous refresh on the Mac host and restores the default HEVC bitrate and keyframe interval. |
 | `PUNK_VIDEO_CODEC` | Sets the preferred WebRTC codec on Windows and Linux to `H264`, `H264-High`, `HEVC`, `VP8`, `VP9` or `AV1`. Check the overlay for the negotiated codec. |
+| `PUNK_BENCHMARK_SECONDS` | Limits native HEVC timing collection on Windows and Linux to the first specified number of seconds of each session. |
 | `PUNK_BENCHMARK_TRACE` | Sets the path to a JSONL file. PSH appends frame sizes, FPS, codec parameters, timing and bitrate. |
 
 Set environment variables before launching the app.
@@ -185,7 +191,14 @@ fvm flutter test integration_test/linux_loopback_test.dart -d linux
 PULSE_SERVER=unix:/tmp/nonexistent-psh-test-pulse fvm flutter test integration_test/linux_loopback_test.dart -d linux
 ```
 
-For the Windows decoder test, supply a 5120 × 1440 HEVC Annex B file with an AUD before each frame and VPS, SPS and PPS on keyframes.
+For the Windows or Linux decoder test, supply a low-delay HEVC Annex B file with an AUD before each frame and VPS, SPS and PPS on keyframes. The Linux test also checks overlapping submissions while the viewport changes. For a 5120 × 1440 fixture, run the following command.
+
+```sh
+fvm flutter test integration_test/windows_native_hevc_test.dart -d linux \
+  --dart-define=PUNK_HEVC_TEST_FIXTURE=/path/to/sample.hevc \
+  --dart-define=PUNK_HEVC_TEST_WIDTH=5120 --dart-define=PUNK_HEVC_TEST_HEIGHT=1440 \
+  --dart-define=PUNK_HEVC_TEST_FPS=120
+```
 
 ```powershell
 fvm flutter test integration_test/windows_native_hevc_test.dart -d windows --dart-define=PUNK_HEVC_TEST_FIXTURE=C:\fixtures\sample.hevc

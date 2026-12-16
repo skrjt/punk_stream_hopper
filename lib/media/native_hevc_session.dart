@@ -362,7 +362,11 @@ final class _NativeHevcReceiver {
     required this.onError,
   }) {
     _assembler = NativeHevcAssembler(onFirstFragment: _benchmark?.fragment);
-    _pending = NativeHevcFrameBuffer(profile.fps, nowUs: _benchmark?.now);
+    _pending = NativeHevcFrameBuffer(
+      profile.fps,
+      nowUs: _benchmark?.now,
+      allowSmallBursts: defaultTargetPlatform == TargetPlatform.linux && directTcpAddress != null,
+    );
     _usingDataChannel = directTcpAddress == null;
     _benchmark?.event('receiverStart', _usingDataChannel ? 'dataChannel' : 'tcpRequested');
     wire.onMessage = (message) {
@@ -428,13 +432,16 @@ final class _NativeHevcReceiver {
   late final NativeHevcFrameBuffer _pending;
 
   /// Optional timing trace for this session.
-  final _NativeHevcBenchmark? _benchmark;
+  _NativeHevcBenchmark? _benchmark;
+
+  /// Stops per-frame timing once the requested observation period ends.
+  void stopBenchmark() => _benchmark = null;
 
   /// Scheduled recovery request.
   late final Timer _keyframeTimer;
 
-  /// Active decoder operation.
-  Future<void>? _decodeTask;
+  /// Decoder calls still awaiting a platform reply.
+  final _decodeTasks = <Future<void>>{};
 
   /// Pending connection to the host.
   Future<void>? _openingTcp;
@@ -539,12 +546,18 @@ final class _NativeHevcReceiver {
     if (_pending.isNotEmpty) _scheduleDecode();
   }
 
-  /// Serializes decoder work while frames are available.
+  /// Linux can queue one successor on its serial FFmpeg worker while GTK
+  /// paints the current frame. Other decoders require one call at a time.
   void _scheduleDecode() {
-    _decodeTask ??= _drain().whenComplete(() {
-      _decodeTask = null;
-      if (!_closed && _pending.isNotEmpty) _scheduleDecode();
-    });
+    final limit = defaultTargetPlatform == TargetPlatform.linux && profile.fps > 60 && _hasPicture ? 2 : 1;
+    while (!_closed && _pending.isNotEmpty && _decodeTasks.length < limit) {
+      late final Future<void> task;
+      task = _drain().whenComplete(() {
+        _decodeTasks.remove(task);
+        if (!_closed && _pending.isNotEmpty) _scheduleDecode();
+      });
+      _decodeTasks.add(task);
+    }
   }
 
   /// Requests a reference frame to recover from missing video.
@@ -576,6 +589,7 @@ final class _NativeHevcReceiver {
       try {
         _benchmark?.startDecode(frame.sequence);
         final decode = Stopwatch()..start();
+        _lastSubmitted = frame.sequence;
         final presented = await _controls.pushNativeHevcFrame(
           textureId: textureId,
           data: frame.data,
@@ -585,7 +599,6 @@ final class _NativeHevcReceiver {
         );
         _benchmark?.finish(frame.sequence, presented, presented ? null : 'buffered');
         if (_closed) return;
-        _lastSubmitted = frame.sequence;
         if (!presented) continue;
         _displayedFrames++;
         _decodeUs += decode.elapsedMicroseconds;
@@ -606,7 +619,7 @@ final class _NativeHevcReceiver {
           return;
         }
         _droppedFrames++;
-        _lastSubmitted = null;
+        if (_lastSubmitted == frame.sequence) _lastSubmitted = null;
         requestKeyFrame(error.code, frame.sequence);
       } catch (error, stack) {
         _benchmark?.finish(frame.sequence, false, error.runtimeType.toString());
@@ -675,7 +688,7 @@ final class _NativeHevcReceiver {
       await _tcp?.close();
       await _tcpFrames?.cancel();
       await _openingTcp;
-      await _decodeTask;
+      await Future.wait(_decodeTasks);
     } finally {
       await flushTrace?.call();
       await _controls.closeNativeHevcDecoder(textureId);
@@ -683,17 +696,18 @@ final class _NativeHevcReceiver {
   }
 }
 
-/// Metadata only. All Windows timestamps use the decoder's monotonic QPC clock.
+/// Metadata only. Each platform uses the same monotonic clock as its decoder.
 /// A submission can complete in a later batch than its assembled frame.
 final class _NativeHevcBenchmark {
   /// Native clock shared with decoder events, in microseconds.
-  static final _qpc = ffi.DynamicLibrary.executable().lookupFunction<ffi.Int64 Function(), int Function()>('PunkTraceNowUs', isLeaf: true);
+  static final _clock = (Platform.isLinux ? ffi.DynamicLibrary.process() : ffi.DynamicLibrary.executable())
+      .lookupFunction<ffi.Int64 Function(), int Function()>(Platform.isLinux ? 'g_get_monotonic_time' : 'PunkTraceNowUs', isLeaf: true);
 
   /// Maximum entries retained per trace buffer.
   static const _capacity = 2048;
 
   /// Session start time in microseconds.
-  final sessionUs = _qpc();
+  final sessionUs = _clock();
 
   /// Arrival records for complete access units.
   var _received = <Map<String, Object>>[];
@@ -716,17 +730,14 @@ final class _NativeHevcBenchmark {
   /// Trace entries dropped due to capacity limits.
   var _lost = 0;
 
-  /// Start time of the current decode in microseconds.
-  int? _decodingUs;
+  /// Submission timestamps for outstanding native calls, keyed by frame.
+  final _decodingUs = <int, int>{};
 
   /// Incomplete frame being traced.
   ({int sequence, int size, bool keyFrame, int firstUs})? _partial;
 
-  /// Sequence currently being decoded.
-  int? _decoding;
-
   /// Reads the shared clock in microseconds.
-  int now() => _qpc();
+  int now() => _clock();
 
   /// Records a timestamped session event.
   void event(String type, String reason, [int? sequence]) {
@@ -806,18 +817,13 @@ final class _NativeHevcBenchmark {
 
   /// Marks the start of decoder work for a sequence.
   void startDecode(int sequence) {
-    _decoding = sequence;
-    _decodingUs = now();
+    _decodingUs[sequence] = now();
   }
 
   /// Records the decoder result and elapsed time.
   void finish(int sequence, bool presented, String? reason) {
     final at = now();
-    final started = sequence == _decoding ? _decodingUs : null;
-    if (started != null) {
-      _decoding = null;
-      _decodingUs = null;
-    }
+    final started = _decodingUs.remove(sequence);
     if (_outcomes.length >= _capacity) {
       _lost++;
       return;
@@ -865,7 +871,7 @@ final class _NativeHevcBenchmark {
     final sample = <String, Object>{
       'sessionUs': sessionUs,
       'sampleUs': now(),
-      'clock': 'QPC-us',
+      'clock': Platform.isLinux ? 'monotonic-us' : 'QPC-us',
       'targetFps': targetFps,
       'received': _received,
       'textures': _textures,

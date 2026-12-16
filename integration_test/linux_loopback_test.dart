@@ -15,6 +15,12 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   final unavailableAudio = Platform.environment['PULSE_SERVER'] == 'unix:/tmp/nonexistent-psh-test-pulse';
   group('$LinuxRemoteDesktopPlatform', () {
+    testWidgets('Resolves the local IPv4 route without starting capture', (tester) async {
+      const controls = LinuxDesktopControls();
+      expect(await controls.routeSource(Uri.parse('http://127.0.0.2:12345')), '127.0.0.1');
+      expect(await controls.routeSource(Uri.parse('http://[::1]:12345')), isNull);
+    }, skip: !Platform.isLinux);
+
     testWidgets('Reports an unavailable audio service before calling WebRTC', (tester) async {
       final linux = LinuxRemoteDesktopPlatform(controls: const LinuxDesktopControls(), discovery: null);
       final error = throwsA(isA<PlatformException>().having((error) => error.code, 'code', 'linux_audio_server'));

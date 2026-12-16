@@ -124,8 +124,13 @@ final class NativeHevcDecoder {
   }
 
   /// Allocates a decoder and returns its Flutter texture identifier.
-  Future<int> createNativeHevcDecoder({required int width, required int height, required int fps}) async {
-    final textureId = await _channel.invokeMethod<int>('createNativeHevcDecoder', {'width': width, 'height': height, 'fps': fps});
+  Future<int> createNativeHevcDecoder({required int width, required int height, required int fps, bool nativeSurface = false}) async {
+    final textureId = await _channel.invokeMethod<int>('createNativeHevcDecoder', {
+      'width': width,
+      'height': height,
+      'fps': fps,
+      if (nativeSurface) 'nativeSurface': true,
+    });
     if (textureId == null || textureId < 0) {
       throw StateError('Could not create an HEVC decoder texture');
     }

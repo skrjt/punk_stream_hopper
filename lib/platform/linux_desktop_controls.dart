@@ -22,6 +22,15 @@ class LinuxDesktopControls {
   /// Confirms that WebRTC can connect to the default PulseAudio server.
   Future<void> checkAudioServer() => _channel.invokeMethod<void>('checkAudioServer');
 
+  /// Asks Linux which local IPv4 address would send datagrams to this host.
+  Future<String?> routeSource(Uri endpoint) async {
+    try {
+      return await _channel.invokeMethod<String>('routeSource', {'host': endpoint.host, 'port': endpoint.port});
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Binds input to the current desktop and returns physical pixel dimensions.
   Future<({int width, int height})> pinInputTarget() async {
     final size = await _channel.invokeMapMethod<String, int>('pinInputTarget');

@@ -125,6 +125,48 @@ final class NativeHevcCaptureChannel: NSObject, FlutterStreamHandler {
   }
 }
 
+/// Keeps WindowServer refreshing PSH's virtual screen between bursts of input.
+/// ScreenCaptureKit otherwise delivers only occasional changes on a static desktop.
+@MainActor
+private enum VirtualDisplayRefresh {
+  /// Returns a noninteractive window to retain for the lifetime of a high-rate stream.
+  static func start(displayID: CGDirectDisplayID, fps: Int) -> NSWindow? {
+    // Match the descriptor in PunkVirtualDisplay.m, never a physical display.
+    guard fps > 60, CGDisplayVendorNumber(displayID) == 0x5053,
+          CGDisplayModelNumber(displayID) == 0x6000,
+          ProcessInfo.processInfo.environment["PUNK_HEVC_KEEP_REFRESH"] != "0",
+          let screen = NSScreen.screens.first(where: {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
+          }), screen.maximumFramesPerSecond >= fps else { return nil }
+    let rect = NSRect(x: screen.frame.minX, y: screen.frame.minY, width: 2, height: 2)
+    let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.ignoresMouseEvents = true
+    window.level = .floating
+    window.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .fullScreenAuxiliary]
+    window.setFrame(rect, display: true)
+    guard let view = window.contentView else { return nil }
+    view.wantsLayer = true
+    guard let root = view.layer else { return nil }
+    // Core Animation drives this tiny change without an app timer or synthetic input.
+    let layer = CALayer()
+    layer.frame = view.bounds
+    layer.backgroundColor = NSColor.white.cgColor
+    root.addSublayer(layer)
+    let pulse = CABasicAnimation(keyPath: "opacity")
+    pulse.fromValue = 0.01
+    pulse.toValue = 0.04
+    pulse.duration = 0.24
+    pulse.autoreverses = true
+    pulse.repeatCount = .infinity
+    layer.add(pulse, forKey: "refresh")
+    window.orderFrontRegardless()
+    return window
+  }
+}
+
 /// Captures one display and delivers ordered HEVC access units.
 @available(macOS 13.0, *)
 private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
@@ -228,6 +270,9 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
   /// Screen capture stream managed on the platform thread.
   private var captureStream: SCStream?
 
+  /// Owned only while streaming a high-refresh virtual display.
+  @MainActor private var refreshWindow: NSWindow?
+
   /// Whether startup or capture has been cancelled.
   private var cancelled = false
 
@@ -290,7 +335,10 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
         NSLocalizedDescriptionKey: "Selected display unavailable for capture."
       ])
     }
-    try await prepareEncoder()
+    if probeIntervalFPS == nil {
+      refreshWindow = VirtualDisplayRefresh.start(displayID: options.displayID, fps: options.fps)
+    }
+    try await prepareEncoder(continuous: refreshWindow != nil)
     guard !cancelled else { throw CancellationError() }
     let configuration = SCStreamConfiguration()
     configuration.width = options.width
@@ -332,6 +380,8 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
   /// Stops capture and drains encoder resources.
   @MainActor
   func stop() async {
+    refreshWindow?.orderOut(nil)
+    refreshWindow = nil
     if let stream = captureStream {
       captureStream = nil
       try? await stream.stopCapture()
@@ -364,12 +414,12 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
   }
 
   /// Prepares hardware compression on the capture queue.
-  private func prepareEncoder() async throws {
+  private func prepareEncoder(continuous: Bool) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       queue.async {
         do {
           guard self.acceptingFrames else { throw CancellationError() }
-          self.encoder = try self.makeEncoder()
+          self.encoder = try self.makeEncoder(continuous: continuous)
           continuation.resume()
         } catch {
           continuation.resume(throwing: error)
@@ -379,7 +429,11 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
   }
 
   /// Creates and configures a real-time HEVC encoder.
-  private func makeEncoder() throws -> VTCompressionSession {
+  private func makeEncoder(continuous: Bool) throws -> VTCompressionSession {
+    // Give wide desktops up to one bit per eight pixels per frame in motion.
+    // Keep the existing target for small screens and cap the extra LAN traffic.
+    let motionBitrate = min(60_000_000, options.width * options.height * options.fps / 8)
+    let bitrate = continuous ? max(options.bitrate, motionBitrate) : options.bitrate
     let specification = [
       kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true
     ] as CFDictionary
@@ -398,7 +452,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
       let required: [(CFString, CFTypeRef)] = [
         (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
         (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
-        (kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: options.bitrate)),
+        (kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: bitrate)),
       ]
       for (key, value) in required {
         try check(VTSessionSetProperty(session, key: key, value: value), String(describing: key))
@@ -406,7 +460,8 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
       var optional: [(CFString, CFTypeRef)] = [
         (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel),
         (kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: options.fps)),
-        (kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: options.fps * 2)),
+        // Avoid frequent large intra frames while idle. Recovery still forces a keyframe.
+        (kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: options.fps * (continuous ? 6 : 2))),
         (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue),
         (kVTCompressionPropertyKey_MaxFrameDelayCount, NSNumber(value: 1)),
       ]
@@ -423,7 +478,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
       }
       try check(VTCompressionSessionPrepareToEncodeFrames(session), "VTCompressionSessionPrepareToEncodeFrames")
       NSLog("PSH HEVC hardware required: %dx%d @ %d FPS, %d bit/s",
-        options.width, options.height, options.fps, options.bitrate)
+        options.width, options.height, options.fps, bitrate)
       return session
     } catch {
       VTCompressionSessionInvalidate(session)

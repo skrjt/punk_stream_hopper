@@ -25,6 +25,7 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
     this._viewerDisplay,
     this._prepare,
     this._prepareMedia,
+    this._routeSource,
     this._releaseDisplay,
     this._targetLost,
   });
@@ -44,6 +45,9 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
 
   /// Checks services required for both hosting and viewing.
   final Future<void> Function()? _prepareMedia;
+
+  /// Optional platform lookup of the local address selected for media.
+  final Future<String?> Function(Uri endpoint)? _routeSource;
 
   /// Releases display resources after capture ends or fails.
   final Future<void> Function()? _releaseDisplay;
@@ -166,7 +170,7 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
     final encoding = !nativeHevc && requestedEncoding != null && requestedEncoding.fps > 60
         ? (width: requestedEncoding.width, height: requestedEncoding.height, fps: 60)
         : requestedEncoding;
-    final directTcp = nativeHevc && Platform.isWindows && await _canUseDirectTcp(invitation.endpoint, lanSource);
+    final directTcp = nativeHevc && (Platform.isWindows || Platform.isLinux) && await _canUseDirectTcp(invitation.endpoint, lanSource);
     final session =
         await DesktopMedia(
           preferHevc: Platform.environment['PUNK_PREFER_HEVC'] == '1',
@@ -201,7 +205,7 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
     try {
       final source = InternetAddress(lanSource ?? await _localRouteAddress(endpoint)).rawAddress;
       final target = InternetAddress(endpoint.host).rawAddress;
-      return source[0] == target[0] && source[1] == target[1] && source[2] == target[2];
+      return source.length == 4 && target.length == 4 && source[0] == target[0] && source[1] == target[1] && source[2] == target[2];
     } on SocketException {
       return false;
     } on FormatException {
@@ -211,14 +215,18 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
 
   /// Resolves the outgoing interface and rejects nonlocal routes.
   Future<String> _localRouteAddress(Uri endpoint) async {
-    final socket = await Socket.connect(InternetAddress(endpoint.host), endpoint.port, timeout: const Duration(seconds: 5));
-    final InternetAddress source;
-    try {
-      source = socket.address;
-    } finally {
-      socket.destroy();
+    final InternetAddress? source;
+    if (_routeSource case final lookup?) {
+      source = InternetAddress.tryParse(await lookup(endpoint) ?? '');
+    } else {
+      final socket = await Socket.connect(InternetAddress(endpoint.host), endpoint.port, timeout: const Duration(seconds: 5));
+      try {
+        source = socket.address;
+      } finally {
+        socket.destroy();
+      }
     }
-    if (!await LanInterfaces.isDirectSource(source)) {
+    if (source == null || !await LanInterfaces.isDirectSource(source)) {
       throw const MediaRouteException(
         'No local interface selected. Check the host LAN address '
         'and allow local traffic in the VPN settings.',

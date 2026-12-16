@@ -15,6 +15,7 @@ final class LinuxRemoteDesktopPlatform extends LanDesktopPlatform {
     : super(
         prepare: _controls.prepareHosting,
         prepareMedia: _controls.checkAudioServer,
+        routeSource: _controls.routeSource,
         inputTarget: (
           move: _controls.move,
           button: _controls.button,

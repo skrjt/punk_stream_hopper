@@ -51,6 +51,36 @@ void main() {
         expect(buffer.needsKeyFrame, isFalse);
       });
 
+      test('retains the small delta burst after a 104 ms pause on Linux', () {
+        var time = 0;
+        final buffer = NativeHevcFrameBuffer(120, nowUs: () => time, allowSmallBursts: true)
+          ..add(_Frames.frame(1, 200))
+          ..removeFirst();
+        time = 104300;
+        for (final (index, size) in [1135, 821, 833, 767, 682, 1060, 1027, 1538, 643, 714, 1114, 1135].indexed) {
+          expect(buffer.add(_Frames.frame(index + 2, size, keyFrame: false)), 0);
+          time += 6;
+        }
+        expect(buffer.needsKeyFrame, isFalse);
+        expect(buffer.pendingSequences, List.generate(12, (i) => i + 2));
+        time += 50000;
+        expect(buffer.add(_Frames.frame(14, 100, keyFrame: false)), 12);
+        expect(buffer.needsKeyFrame, isTrue);
+      });
+
+      test('a small burst cannot extend the queue indefinitely or retain large frames', () {
+        for (final limit in [10, 14]) {
+          final buffer = NativeHevcFrameBuffer(120, nowUs: () => 0, allowSmallBursts: true)
+            ..add(_Frames.frame(1, 200))
+            ..removeFirst();
+          for (var index = 0; index < limit; index++) {
+            expect(buffer.add(_Frames.frame(index + 2, 1024, keyFrame: false)), 0);
+          }
+          expect(buffer.add(_Frames.frame(16, limit == 10 ? 4097 : 100, keyFrame: false)), limit);
+          expect(buffer.needsKeyFrame, isTrue);
+        }
+      });
+
       test('viewer limits backlog by age and count and accepts a fresh key', () {
         var time = 0;
         final buffer = NativeHevcFrameBuffer(120, nowUs: () => time)

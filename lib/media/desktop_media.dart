@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:stream_core/stream_core.dart';
 
+import '../platform/linux_hevc_surface.dart';
 import '../platform/native_hevc_controls.dart';
 import 'clipboard_sync.dart';
 import 'direct_hevc_tcp.dart';

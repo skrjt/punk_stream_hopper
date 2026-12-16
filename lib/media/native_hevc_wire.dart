@@ -27,8 +27,9 @@ typedef NativeHevcFrame = ({int sequence, int timestampUs, bool keyFrame, Uint8L
 /// Buffers a short burst without dropping a frame that later frames reference.
 /// Large keyframes can delay several dependent frames at high refresh rates.
 final class NativeHevcFrameBuffer {
-  NativeHevcFrameBuffer(int fps, {int Function()? nowUs})
+  NativeHevcFrameBuffer(int fps, {int Function()? nowUs, bool allowSmallBursts = false})
     : _capacity = (fps / 12).ceil().clamp(_normalCapacity, 10),
+      _allowSmallBursts = allowSmallBursts && fps == 120,
       _clock = nowUs ?? _monotonicClock();
 
   /// Steady-state queue depth for dependent frames.
@@ -39,6 +40,9 @@ final class NativeHevcFrameBuffer {
 
   /// Maximum frames retained before resynchronization.
   final int _capacity;
+
+  /// Allow a short series of small delta frames after a late TCP read.
+  final bool _allowSmallBursts;
 
   /// Monotonic timestamp source for queue age limits.
   final int Function() _clock;
@@ -67,11 +71,21 @@ final class NativeHevcFrameBuffer {
     return () => clock.elapsedMicroseconds;
   }
 
+  /// A 104 ms stall on Linux released twelve tiny HEVC frames at once.
+  /// Avoid losing the reference chain while the worker catches up. Keep the
+  /// original deadline and capacity for large frames or sustained overload.
+  bool _atCapacity(NativeHevcFrame next) {
+    if (_pending.length < _capacity) return false;
+    if (!_allowSmallBursts || _pending.length >= 14) return true;
+    bool smallDelta(NativeHevcFrame frame) => !frame.keyFrame && frame.data.length <= 4096;
+    return !smallDelta(next) || !_pending.every((entry) => smallDelta(entry.frame));
+  }
+
   /// Enqueues a decodable frame and returns the number evicted on overflow.
   int add(NativeHevcFrame frame) {
     var discarded = 0;
     final now = _clock();
-    if (_pending.length >= _capacity || (_pending.length >= _normalCapacity && now - _pending.first.queuedUs >= _burstBudgetUs)) {
+    if (_atCapacity(frame) || (_pending.length >= _normalCapacity && now - _pending.first.queuedUs >= _burstBudgetUs)) {
       discarded = _pending.length;
       waitForKeyFrame();
     }

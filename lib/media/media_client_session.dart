@@ -14,7 +14,7 @@ final class MediaClientSession {
     required this._lanAddresses,
     required void Function() onClosed,
   }) : _nativeVideo = nativeVideo {
-    if (Platform.isWindows && nativeVideo != null && (_benchmarkPath?.isNotEmpty ?? false)) {
+    if ((Platform.isWindows || Platform.isLinux) && nativeVideo != null && (_benchmarkPath?.isNotEmpty ?? false)) {
       _trace = _NativeHevcBenchmark();
     }
     _connection = _MediaPeer(peer, onClosed: onClosed, release: _disposeRenderer);
@@ -85,7 +85,10 @@ final class MediaClientSession {
   final _measurements = _MediaDiagnostics();
 
   /// Optional output destination for benchmark samples.
-  final _benchmarkPath = Platform.environment['PUNK_BENCHMARK_TRACE'];
+  String? _benchmarkPath = Platform.environment['PUNK_BENCHMARK_TRACE'];
+
+  /// Optional limit for recording a live session.
+  final _benchmarkSeconds = int.tryParse(Platform.environment['PUNK_BENCHMARK_SECONDS'] ?? '');
 
   /// Native cadence measurements when tracing is enabled.
   _NativeHevcBenchmark? _trace;
@@ -155,7 +158,12 @@ final class MediaClientSession {
       final profile = _HevcDescription.readAnswer(answer);
       _trace?.event('answer', 'nativeHevc');
       final decoder = NativeHevcDecoder.current!;
-      final textureId = await decoder.createNativeHevcDecoder(width: profile.width, height: profile.height, fps: profile.fps);
+      final textureId = await decoder.createNativeHevcDecoder(
+        width: profile.width,
+        height: profile.height,
+        fps: profile.fps,
+        nativeSurface: defaultTargetPlatform == TargetPlatform.linux && profile.fps > 60,
+      );
       if (!_connection.isOpen) {
         await decoder.closeNativeHevcDecoder(textureId);
         throw StateError('Viewer session already closed');
@@ -414,6 +422,14 @@ final class MediaClientSession {
   /// Appends a bounded trace sample without delaying video delivery.
   Future<void> _writeBenchmarkSample(String path, StreamDiagnostics sample, List<StatsReport> reports) async {
     try {
+      final trace = _trace;
+      final seconds = _benchmarkSeconds;
+      if (trace != null && seconds != null && trace.now() - trace.sessionUs >= seconds * Duration.microsecondsPerSecond) {
+        _benchmarkPath = null;
+        _trace = null;
+        _nativeHevc?.stopBenchmark();
+        return;
+      }
       final host = sample.host;
       final codecId = reports.where((report) => report.type == 'inbound-rtp' && _MediaStats.isVideo(report)).firstOrNull?.values['codecId'];
       final fmtp = reports.where((report) => report.type == 'codec' && report.id == codecId).firstOrNull?.values['sdpFmtpLine'];
@@ -567,6 +583,9 @@ final class MediaClientSession {
   /// Remote texture fitted to the input area.
   Widget buildSurface() {
     if (_nativeHevc case final receiver?) {
+      if (defaultTargetPlatform == TargetPlatform.linux && receiver.profile.fps > 60) {
+        return LinuxHevcSurface(key: ValueKey(receiver.textureId), textureId: receiver.textureId);
+      }
       return Texture(textureId: receiver.textureId);
     }
     final renderer = _renderer;
@@ -623,12 +642,13 @@ final class MediaClientSession {
     _diagnostics.dispose();
     await _videoBinding;
     await _renderer?.dispose();
+    final path = _benchmarkPath;
     await _nativeHevc?.close(
-      flushTrace: _trace == null
+      flushTrace: _trace == null || path == null
           ? null
           : () async {
               await _traceWrite;
-              await _writeBenchmarkSample(_benchmarkPath!, _nativeHevc!.readStats(const [], _hostStats), const []);
+              await _writeBenchmarkSample(path, _nativeHevc!.readStats(const [], _hostStats), const []);
             },
     );
   }

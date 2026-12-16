@@ -53,7 +53,7 @@ static void my_application_activate(GApplication* application) {
   FlEngine* engine = fl_view_get_engine(view);
   FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(engine);
   RegisterHevcCapture(messenger);
-  RegisterHevcDecoder(messenger, fl_engine_get_texture_registrar(engine));
+  RegisterHevcDecoder(view, messenger, fl_engine_get_texture_registrar(engine));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
