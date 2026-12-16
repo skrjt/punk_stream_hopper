@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:punk_stream_hopper/desktop/desktop_controller.dart';
+import 'package:punk_stream_hopper/desktop/paired_device.dart';
 import 'package:punk_stream_hopper/l10n/generated/app_localizations.dart';
 import 'package:punk_stream_hopper/platform/windows_desktop_controls.dart';
 import 'package:punk_stream_hopper/workspace/desktop_page.dart';
@@ -23,7 +24,36 @@ class _DesktopFake extends DesktopController {
   String? hostInvitation;
 
   @override
+  bool? backgroundHosting;
+
+  @override
+  Future<void> setBackgroundHosting(bool enabled) async {
+    backgroundHosting = enabled;
+    notifyListeners();
+  }
+
+  @override
   List<DiscoveredPeer> devices = [];
+  @override
+  List<PairedDevice> offlineDevices = [];
+  final wakeRequests = <(String, String)>[];
+
+  @override
+  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize) async {
+    wakeRequests.add((id, address));
+    notifyListeners();
+  }
+
+  @override
+  bool isWaking(String id) => wakeRequests.any((attempt) => attempt.$1 == id);
+
+  void rediscover(String address) {
+    devices = [(name: offlineDevices.single.name, address: address)];
+    offlineDevices = [];
+    trustedAddresses.add(address);
+    notifyListeners();
+  }
+
   @override
   bool isConnecting = false;
   @override
@@ -262,12 +292,31 @@ void main() {
       expect(invitation, findsOneWidget);
     });
 
+    testWidgets('Only a supported active host offers background access', (tester) async {
+      controller.backgroundHosting = false;
+      await showWorkspace(tester);
+      final option = find.text('Background access on this Mac');
+      expect(option, findsNothing);
+      await tester.tap(find.text('Start hosting'));
+      await tester.pumpAndSettle();
+      expect(option, findsOneWidget);
+      await tester.ensureVisible(option);
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      expect(controller.backgroundHosting, isTrue);
+      expect(find.textContaining('TCP-DIRECT sends video without encryption'), findsOneWidget);
+      await tester.tap(find.text('Stop hosting'));
+      await tester.pumpAndSettle();
+      expect(option, findsNothing);
+    });
+
     testWidgets('Enabling hosting makes an invitation available on demand', (tester) async {
       await showWorkspace(tester);
 
       await tester.tap(find.text('Start hosting'));
       await tester.pumpAndSettle();
       expect(find.text('Connection invitation'), findsNothing);
+      expect(find.text('Background access on this Mac'), findsNothing);
       expect(find.text('punk://local-invitation'), findsNothing);
       await tester.tap(find.text('Show invitation'));
       await tester.pumpAndSettle();
@@ -368,6 +417,7 @@ void main() {
       expect(controller.connections, isEmpty);
       expect(controller.discoveredConnections, isEmpty);
       expect(invitation, findsNothing);
+      expect(find.text('Connect by invitation'), findsNothing);
 
       await tester.tap(find.text('Request access'));
       await tester.pump();
@@ -405,6 +455,43 @@ void main() {
       expect(surface, findsNothing);
     });
 
+    testWidgets('An offline device uses wake setup before it reappears at a new address', (tester) async {
+      controller.offlineDevices = [(id: 'paired', name: 'Studio Mac', wakeAddress: null)];
+      await showWorkspace(tester);
+      expect(find.text('No devices yet'), findsNothing);
+      expect(find.textContaining('Offline'), findsOneWidget);
+      await tester.tap(find.text('Studio Mac'));
+      await tester.pumpAndSettle();
+      expect(find.text('MAC address'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), 'bad');
+      await tester.tap(find.text('Connect'));
+      await tester.pumpAndSettle();
+      expect(controller.wakeRequests, isEmpty);
+      expect(find.textContaining('valid network adapter'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), '02:11:22:33:44:55');
+      await tester.tap(find.text('Connect'));
+      await tester.pumpAndSettle();
+      expect(controller.wakeRequests, [('paired', '02:11:22:33:44:55')]);
+      expect(find.textContaining('Waking up'), findsOneWidget);
+      expect(controller.discoveredConnections, isEmpty);
+      controller.rediscover('192.168.1.42:1234');
+      await tester.pumpAndSettle();
+      expect(find.text('Studio Mac'), findsOneWidget);
+      expect(find.textContaining('Online'), findsOneWidget);
+      expect(find.textContaining('192.168.1.42:1234'), findsOneWidget);
+    });
+
+    testWidgets('Selecting a saved adapter starts a connection without an extra action', (tester) async {
+      controller.offlineDevices = [(id: 'paired', name: 'Studio Mac', wakeAddress: '02:11:22:33:44:55')];
+      await showWorkspace(tester, size: const Size(380, 700));
+      await tester.ensureVisible(find.text('Studio Mac'));
+      await tester.tap(find.text('Studio Mac'));
+      await tester.pumpAndSettle();
+      expect(controller.wakeRequests, [('paired', '02:11:22:33:44:55')]);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.discoveredConnections, isEmpty);
+    });
+
     testWidgets('Opens a trusted session with one click', (tester) async {
       const address = '192.168.1.4:44112';
       controller.devices = [(name: 'Other computer', address: address)];
@@ -433,6 +520,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.discoveredConnections, isEmpty);
       expect(find.text('Connect to a computer'), findsOneWidget);
+      expect(invitation, findsNothing);
+      expect(find.text('Connect by invitation'), findsNothing);
       expect(
         find.text(
           'Windows and Linux share the primary screen. A separate virtual '
@@ -920,17 +1009,15 @@ void main() {
       expect(controller.releases, 1);
       expect(controller.keys, [(PhysicalKeyboardKey.keyA.usbHidUsage, true)]);
     });
-    testWidgets('Suggests the discovered IPv4 address and replaces only the invitation host', (tester) async {
+    testWidgets('Add computer lets the viewer override only the invitation host', (tester) async {
       const secret = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
       controller.devices = [(name: 'Other computer', address: '192.168.1.4:44112')];
       await showWorkspace(tester);
-      await tester.tap(find.text('Other computer'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Connect by invitation'));
-      await tester.pumpAndSettle();
-      expect(find.widgetWithText(TextField, '192.168.1.4'), findsOneWidget);
+      await openPairing(tester);
+      final address = find.widgetWithText(TextField, 'IPv4 address (optional)');
+      expect(tester.widget<TextField>(address).controller!.text, isEmpty);
       await tester.enterText(invitation, 'punk://192.168.1.80:44112#$secret');
-      await tester.enterText(find.byType(TextField).at(1), '192.168.1.44');
+      await tester.enterText(address, '192.168.1.44');
       await tester.pump();
 
       await tester.tap(connect);

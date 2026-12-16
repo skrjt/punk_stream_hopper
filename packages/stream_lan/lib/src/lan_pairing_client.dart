@@ -1,5 +1,8 @@
 part of 'lan_pairing.dart';
 
+/// Associates a decrypted wake address with the authenticated host.
+typedef _SaveWake = Future<void> Function(String hostId, WakeOnLan target);
+
 /// Requests access from a new or previously trusted host.
 abstract final class LanPairingClient {
   /// Obtains a single-use invitation using a code or existing trust.
@@ -12,6 +15,7 @@ abstract final class LanPairingClient {
     LanTrustedPeer? trustedPeer,
     PairingInvitation? manualInvitation,
     required Future<void> Function(LanTrustedPeer) saveTrusted,
+    _SaveWake? saveWake,
   }) async {
     final endpoint = _pairingEndpoint(address, port);
     if (manualInvitation != null && (manualInvitation.endpoint.host != endpoint.host || manualInvitation.endpoint.port != endpoint.port)) {
@@ -22,9 +26,9 @@ abstract final class LanPairingClient {
     client.findProxy = (_) => 'DIRECT';
     try {
       if (trustedPeer != null) {
-        return await _requestTrusted(client, endpoint, viewer.id, trustedPeer);
+        return await _requestTrusted(client, endpoint, viewer.id, trustedPeer, saveWake);
       }
-      return await _requestFirst(client, endpoint, viewer, confirm, saveTrusted, manualInvitation);
+      return await _requestFirst(client, endpoint, viewer, confirm, saveTrusted, manualInvitation, saveWake);
     } finally {
       client.close(force: true);
     }
@@ -38,6 +42,7 @@ abstract final class LanPairingClient {
     Future<bool> Function(String code) confirm,
     Future<void> Function(LanTrustedPeer) saveTrusted,
     PairingInvitation? manualInvitation,
+    _SaveWake? saveWake,
   ) async {
     final keyPair = await _PairingCrypto.keyExchange.newKeyPair();
     try {
@@ -79,6 +84,7 @@ abstract final class LanPairingClient {
         final proof = await _PairingCrypto.firstProof(keys, confirm: confirmed);
         final request = {
           'step': confirmed ? 'finish' : 'cancel',
+          if (confirmed && saveWake != null) 'includeWake': true,
           'id': id,
           'publicKey': _PairingMessage.encode(viewerKey),
           'proof': _PairingMessage.encode(proof.bytes),
@@ -89,9 +95,10 @@ abstract final class LanPairingClient {
           throw const LanPairingException.cancelledByViewer();
         }
         final finish = await _post(client, endpoint, request).timeout(_approvalTimeout + _ioTimeout);
-        final invitation = await _PairingCrypto.decryptInvitation(finish, keys.invitationKey, keys.transcript, endpoint);
+        final response = await _PairingCrypto.decryptInvitation(finish, keys.invitationKey, keys.transcript, endpoint);
         await saveTrusted((id: host.id, name: host.name, key: keys.trustKey));
-        return invitation;
+        if (response.wake case final wake?) await saveWake?.call(host.id, wake);
+        return response.invitation;
       } finally {
         keys.invitationKey.destroy();
         keys.confirmationKey.destroy();
@@ -114,7 +121,13 @@ abstract final class LanPairingClient {
   }
 
   /// Authenticates both trusted peers and opens the returned invitation.
-  static Future<PairingInvitation> _requestTrusted(HttpClient client, Uri endpoint, String viewerId, LanTrustedPeer peer) async {
+  static Future<PairingInvitation> _requestTrusted(
+    HttpClient client,
+    Uri endpoint,
+    String viewerId,
+    LanTrustedPeer peer,
+    _SaveWake? saveWake,
+  ) async {
     final hostId = _PairingMessage.validId(peer.id);
     if (viewerId == hostId || !PeerIdentity.isValidKey(peer.key)) {
       throw const LanPairingException(HttpStatus.forbidden);
@@ -144,6 +157,7 @@ abstract final class LanPairingClient {
     );
     final result = await _post(client, endpoint, {
       'step': 'trustedFinish',
+      if (saveWake != null) 'includeWake': true,
       'deviceId': viewerId,
       'hostId': hostId,
       'viewerNonce': viewerNonce,
@@ -153,7 +167,9 @@ abstract final class LanPairingClient {
     final transcript = _PairingCrypto.trustedTranscript('invitation', viewerId, hostId, viewerNonce, hostNonce);
     final invitationKey = await _PairingCrypto.trustedInvitationKey(key, transcript);
     try {
-      return await _PairingCrypto.decryptInvitation(result, invitationKey, transcript, endpoint);
+      final response = await _PairingCrypto.decryptInvitation(result, invitationKey, transcript, endpoint);
+      if (response.wake case final wake?) await saveWake?.call(hostId, wake);
+      return response.invitation;
     } finally {
       invitationKey.destroy();
     }

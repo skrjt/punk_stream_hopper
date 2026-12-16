@@ -31,10 +31,36 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addDevice => 'Add computer';
 
   @override
-  String get networkDevices => 'Devices on your network';
+  String get networkDevices => 'Paired and nearby devices';
 
   @override
-  String get selectDevice => 'Choose a computer to request access.';
+  String get deviceOnline => 'Online';
+
+  @override
+  String get deviceOffline => 'Offline';
+
+  @override
+  String get deviceWaking => 'Waking up…';
+
+  @override
+  String get wakeTimeout =>
+      'The computer did not appear on the network within 20 seconds. Check network wake, the adapter address and PSH hosting.';
+
+  @override
+  String get wakeAddress => 'MAC address';
+
+  @override
+  String get wakeHelp =>
+      'Enter the network adapter’s MAC address once. On the Mac, enable Wake for network access and leave PSH hosting. Use the same local network.';
+
+  @override
+  String get wakeInvalid => 'Enter a valid network adapter address.';
+
+  @override
+  String get wakeFailed => 'Could not send the wake request. Check your local network and try again.';
+
+  @override
+  String get selectDevice => 'Select a computer to connect. PSH will try to wake it if it’s offline.';
 
   @override
   String get noDevices => 'No devices yet';
@@ -55,6 +81,23 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get enableRequests => 'Enable incoming connections so other devices can request access.';
+
+  @override
+  String get backgroundHosting => 'Background access on this Mac';
+
+  @override
+  String get backgroundHint => 'Keep the Mac awake and wake its main display on connection. The screen can still lock.';
+
+  @override
+  String get backgroundActive =>
+      'Closing the window keeps hosting active. TCP-DIRECT sends video without encryption, including the lock screen.';
+
+  @override
+  String get backgroundBusy => 'Disconnect the viewer before changing background access.';
+
+  @override
+  String get backgroundDisplay =>
+      'macOS could not share the main screen. Check Screen Recording and Remote Desktop permissions on the Mac.';
 
   @override
   String get stopHosting => 'Stop hosting';
@@ -187,12 +230,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get lanOnlyHint => 'Exclude VPN addresses when selecting a WebRTC route.';
-
-  @override
-  String get backToRequest => 'Back to access request';
-
-  @override
-  String get useInvitation => 'Connect by invitation';
 
   @override
   String get keyboardHint =>
@@ -479,7 +516,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionEnded => 'The remote session ended';
 
   @override
-  String get discoveryFailed => 'Discovery is unavailable. Connect by invitation instead.';
+  String get discoveryFailed => 'Discovery is unavailable. Select “Add computer” to connect by invitation.';
 
   @override
   String get updateHost => 'Update PSH on the remote computer to use pairing with confirmation.';

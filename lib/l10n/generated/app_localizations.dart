@@ -134,13 +134,61 @@ abstract class AppLocalizations {
   /// No description provided for @networkDevices.
   ///
   /// In en, this message translates to:
-  /// **'Devices on your network'**
+  /// **'Paired and nearby devices'**
   String get networkDevices;
+
+  /// No description provided for @deviceOnline.
+  ///
+  /// In en, this message translates to:
+  /// **'Online'**
+  String get deviceOnline;
+
+  /// No description provided for @deviceOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get deviceOffline;
+
+  /// No description provided for @deviceWaking.
+  ///
+  /// In en, this message translates to:
+  /// **'Waking up…'**
+  String get deviceWaking;
+
+  /// No description provided for @wakeTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer did not appear on the network within 20 seconds. Check network wake, the adapter address and PSH hosting.'**
+  String get wakeTimeout;
+
+  /// No description provided for @wakeAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'MAC address'**
+  String get wakeAddress;
+
+  /// No description provided for @wakeHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the network adapter’s MAC address once. On the Mac, enable Wake for network access and leave PSH hosting. Use the same local network.'**
+  String get wakeHelp;
+
+  /// No description provided for @wakeInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid network adapter address.'**
+  String get wakeInvalid;
+
+  /// No description provided for @wakeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not send the wake request. Check your local network and try again.'**
+  String get wakeFailed;
 
   /// No description provided for @selectDevice.
   ///
   /// In en, this message translates to:
-  /// **'Choose a computer to request access.'**
+  /// **'Select a computer to connect. PSH will try to wake it if it’s offline.'**
   String get selectDevice;
 
   /// No description provided for @noDevices.
@@ -178,6 +226,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enable incoming connections so other devices can request access.'**
   String get enableRequests;
+
+  /// No description provided for @backgroundHosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Background access on this Mac'**
+  String get backgroundHosting;
+
+  /// No description provided for @backgroundHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the Mac awake and wake its main display on connection. The screen can still lock.'**
+  String get backgroundHint;
+
+  /// No description provided for @backgroundActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Closing the window keeps hosting active. TCP-DIRECT sends video without encryption, including the lock screen.'**
+  String get backgroundActive;
+
+  /// No description provided for @backgroundBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect the viewer before changing background access.'**
+  String get backgroundBusy;
+
+  /// No description provided for @backgroundDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'macOS could not share the main screen. Check Screen Recording and Remote Desktop permissions on the Mac.'**
+  String get backgroundDisplay;
 
   /// No description provided for @stopHosting.
   ///
@@ -436,18 +514,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Exclude VPN addresses when selecting a WebRTC route.'**
   String get lanOnlyHint;
-
-  /// No description provided for @backToRequest.
-  ///
-  /// In en, this message translates to:
-  /// **'Back to access request'**
-  String get backToRequest;
-
-  /// No description provided for @useInvitation.
-  ///
-  /// In en, this message translates to:
-  /// **'Connect by invitation'**
-  String get useInvitation;
 
   /// No description provided for @keyboardHint.
   ///
@@ -932,7 +998,7 @@ abstract class AppLocalizations {
   /// No description provided for @discoveryFailed.
   ///
   /// In en, this message translates to:
-  /// **'Discovery is unavailable. Connect by invitation instead.'**
+  /// **'Discovery is unavailable. Select “Add computer” to connect by invitation.'**
   String get discoveryFailed;
 
   /// No description provided for @updateHost.

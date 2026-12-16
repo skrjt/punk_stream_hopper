@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:punk_stream_hopper/desktop/background_host.dart';
 import 'package:punk_stream_hopper/desktop/lan_desktop_platform.dart';
 import 'package:punk_stream_hopper/desktop/macos_remote_desktop_platform.dart';
 import 'package:punk_stream_hopper/platform/macos_desktop_controls.dart';
@@ -13,6 +14,44 @@ import 'package:stream_core/stream_core.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   group('$MacOsRemoteDesktopPlatform', () {
+    testWidgets(
+      'Background hosting reuses the signed-in desktop across two connections',
+      (tester) async {
+        await tester.runAsync(() async {
+          final platform = MacOsRemoteDesktopPlatform(controls: const MacOsDesktopControls(), discovery: null);
+          final host = await platform.startHosting((width: 1920, height: 1080, fps: 30)) as BackgroundHostSession;
+          try {
+            await host.setBackgroundHosting(true);
+            // Optional manual lock window. No passwords, keys or gestures are automated.
+            const delay = int.fromEnvironment('PSH_MANUAL_LOCK_SECONDS');
+            if (delay > 0) await Future<void>.delayed(const Duration(seconds: delay));
+            for (var index = 0; index < 2; index++) {
+              final invitation = host.invitation;
+              final loopback = PairingInvitation.parse(invitation.code.replaceFirst(invitation.endpoint.host, '127.0.0.1'));
+              final client = await platform.connect(loopback, onClosed: () {});
+              try {
+                expect(client.aspectRatioChanges.value, greaterThan(0));
+                expect(host.backgroundHosting, isTrue);
+              } finally {
+                await client.close();
+              }
+              for (var i = 0; i < 100 && identical(host.invitation, invitation); i++) {
+                await Future<void>.delayed(const Duration(milliseconds: 100));
+              }
+              expect(host.invitation.code, isNot(invitation.code));
+            }
+            await host.setBackgroundHosting(false);
+            expect(host.backgroundHosting, isFalse);
+          } finally {
+            await host.close();
+            await platform.close();
+          }
+        });
+      },
+      skip: !Platform.isMacOS,
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
     testWidgets(
       'macOS shares the current primary display',
       (tester) async {

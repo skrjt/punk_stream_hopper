@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/desktop_controller.dart';
+import '../desktop/paired_device.dart';
 import '../l10n/strings.dart';
 import 'hosting_panel.dart';
 import 'workspace_panel.dart';
@@ -15,8 +16,10 @@ class DesktopWorkspace extends StatelessWidget {
     required this.onAddDevice,
     required this.onSelectDevice,
     required this.onConfigureDevice,
+    required this.onSelectSaved,
     required this.isBusy,
     required this.onToggleHosting,
+    required this.onBackgroundHosting,
     required this.onOpenInvitation,
     super.key,
   });
@@ -39,11 +42,17 @@ class DesktopWorkspace extends StatelessWidget {
   /// Opens settings for a discovered host.
   final ValueChanged<DiscoveredPeer> onConfigureDevice;
 
+  /// Connects to an offline peer, optionally editing its adapter first.
+  final void Function(PairedDevice device, {required bool edit}) onSelectSaved;
+
   /// Whether a pending command prevents new actions.
   final bool isBusy;
 
   /// Requests a change in incoming availability.
   final VoidCallback onToggleHosting;
+
+  /// Changes availability in the current signed-in session.
+  final ValueChanged<bool> onBackgroundHosting;
 
   /// Displays the current broadcast invitation.
   final VoidCallback onOpenInvitation;
@@ -178,6 +187,8 @@ class DesktopWorkspace extends StatelessWidget {
       isHosting: controller.hostInvitation != null,
       isBusy: isBusy,
       onToggleHosting: onToggleHosting,
+      backgroundHosting: controller.backgroundHosting,
+      onBackgroundHosting: onBackgroundHosting,
       onOpenInvitation: onOpenInvitation,
     );
     if (wide) {
@@ -197,7 +208,8 @@ class DesktopWorkspace extends StatelessWidget {
   Widget _buildDevices(BuildContext context) {
     final theme = Theme.of(context);
     final devices = controller.devices;
-    if (devices.isEmpty) {
+    final offline = controller.offlineDevices;
+    if (devices.isEmpty && offline.isEmpty) {
       return DecoratedBox(
         decoration: BoxDecoration(
           color: const Color(0xFF14111E),
@@ -227,19 +239,36 @@ class DesktopWorkspace extends StatelessWidget {
     }
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 230),
+      constraints: const BoxConstraints(maxHeight: 320),
       child: ListView.separated(
         shrinkWrap: true,
         primary: false,
-        itemCount: devices.length,
-        separatorBuilder: (context, index) => const Divider(height: 1),
+        itemCount: devices.length + offline.length,
+        separatorBuilder: (context, index) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
+          if (index >= devices.length) {
+            final device = offline[index - devices.length];
+            final waiting = controller.isWaking(device.id);
+            final enabled = !isBusy && !waiting;
+            return _deviceCard(
+              context,
+              name: device.name,
+              waiting: waiting,
+              onTap: enabled ? () => onSelectSaved(device, edit: false) : null,
+              trailing: waiting
+                  ? IconButton(tooltip: context.strings.cancel, onPressed: controller.cancelWake, icon: const Icon(Icons.close_rounded))
+                  : IconButton(
+                      tooltip: context.strings.wakeAddress,
+                      icon: const Icon(Icons.settings_rounded),
+                      onPressed: enabled ? () => onSelectSaved(device, edit: true) : null,
+                    ),
+            );
+          }
           final device = devices[index];
-          return ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-            leading: const Icon(Icons.computer_outlined),
-            title: Text(device.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(device.address, maxLines: 1, overflow: TextOverflow.ellipsis),
+          return _deviceCard(
+            context,
+            name: device.name,
+            address: device.address,
             trailing: controller.isTrustedDiscovered(device.address)
                 ? IconButton(
                     tooltip: context.strings.deviceOptions(device.name),
@@ -250,6 +279,59 @@ class DesktopWorkspace extends StatelessWidget {
             onTap: isBusy ? null : () => onSelectDevice(device),
           );
         },
+      ),
+    );
+  }
+
+  /// Shows the discovery status alongside the device name.
+  Widget _deviceCard(
+    BuildContext context, {
+    required String name,
+    required VoidCallback? onTap,
+    required Widget trailing,
+    String? address,
+    bool waiting = false,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final online = address != null;
+    final tint = online
+        ? const Color(0xFF63DEAC)
+        : waiting
+        ? colors.primary
+        : colors.outline;
+    final status = online
+        ? context.strings.deviceOnline
+        : waiting
+        ? context.strings.deviceWaking
+        : context.strings.deviceOffline;
+    return Material(
+      color: colors.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        leading: Icon(online ? Icons.computer_outlined : Icons.bedtime_outlined, color: online ? colors.onSurface : colors.outline),
+        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
+        subtitle: Row(
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(color: tint, shape: BoxShape.circle),
+              child: const SizedBox.square(dimension: 8),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                online ? '$status  ·  $address' : status,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+              ),
+            ),
+          ],
+        ),
+        trailing: trailing,
+        onTap: onTap,
       ),
     );
   }

@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:stream_lan/stream_lan.dart';
 
+import '../desktop/background_host.dart';
 import '../desktop/desktop_controller.dart';
+import '../desktop/paired_device.dart';
 import '../media/media_failure.dart';
 import 'generated/app_localizations.dart';
 
@@ -34,6 +36,10 @@ extension DesktopFeedback on DesktopStatus {
       DesktopEvent.commandFailed => strings.commandFailed,
     };
     return switch (error) {
+      BackgroundHostFailure.viewerConnected => strings.backgroundBusy,
+      PlatformException(code: 'macos_host_background_display') => strings.backgroundDisplay,
+      WakeFailure.network => strings.wakeFailed,
+      WakeFailure.timeout => strings.wakeTimeout,
       PlatformException(code: 'linux_host_x11') => strings.linuxX11,
       PlatformException(code: 'linux_host_display') => strings.linuxDisplay,
       PlatformException(code: 'linux_audio_server') => strings.linuxAudioServer,
@@ -42,6 +48,7 @@ extension DesktopFeedback on DesktopStatus {
       PlatformException(code: 'macos_host_display') => strings.macDisplay,
       PlatformException(code: 'macos_host_system') => strings.macVersion,
       SignalException(:final status) => switch (status) {
+        SignalException.displayUnavailable => strings.backgroundDisplay,
         HttpStatus.forbidden => strings.invitationMismatch,
         HttpStatus.conflict => strings.invitationUsed,
         HttpStatus.notImplemented => strings.displayUnsupported,

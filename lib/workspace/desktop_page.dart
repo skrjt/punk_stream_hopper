@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/desktop_controller.dart';
+import '../desktop/paired_device.dart';
 import '../desktop/viewer_display.dart';
 import '../l10n/strings.dart';
 import 'desktop_workspace.dart';
@@ -11,6 +12,7 @@ import 'host_invitation_dialog.dart';
 import 'pairing_approval_dialog.dart';
 import 'pairing_dialog.dart';
 import 'remote_desktop_view.dart';
+import 'wake_device_dialog.dart';
 
 /// Switches between the device workspace and the active remote desktop.
 class DesktopPage extends StatefulWidget {
@@ -93,13 +95,30 @@ class _DesktopPageState extends State<DesktopPage> {
                 onAddDevice: () => unawaited(_openPairing()),
                 onSelectDevice: (device) => unawaited(_selectDevice(device)),
                 onConfigureDevice: (device) => unawaited(_openPairing(device: device)),
+                onSelectSaved: (device, {required edit}) => unawaited(_selectSaved(device, edit: edit)),
                 isBusy: _isCommandInProgress,
                 onToggleHosting: _toggleHosting,
+                onBackgroundHosting: (enabled) => unawaited(_run(() => _controller.setBackgroundHosting(enabled))),
                 onOpenInvitation: _openHostInvitation,
               ),
       );
     },
   );
+
+  /// Never tries to connect using an address from a previous network.
+  Future<void> _selectSaved(PairedDevice device, {required bool edit}) async {
+    final controller = _controller;
+    var address = device.wakeAddress;
+    if (edit || address == null) {
+      address = await showDialog<String>(
+        context: context,
+        builder: (_) => WakeDeviceDialog(device: device),
+      );
+    }
+    if (!mounted || controller != _controller || address == null) return;
+    final size = ViewerDisplay.desktop(View.of(context));
+    await _run(() => controller.connectSavedDevice(device.id, address!, size));
+  }
 
   /// Opens manual pairing or settings for a discovered device.
   Future<void> _openPairing({DiscoveredPeer? device}) => showDialog<void>(

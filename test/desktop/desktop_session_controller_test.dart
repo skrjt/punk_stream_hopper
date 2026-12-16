@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:punk_stream_hopper/desktop/desktop_client_session.dart';
 import 'package:punk_stream_hopper/desktop/desktop_controller.dart';
 import 'package:punk_stream_hopper/desktop/desktop_session_controller.dart';
+import 'package:punk_stream_hopper/desktop/paired_device.dart';
 import 'package:punk_stream_hopper/desktop/pairing_gateway.dart';
 import 'package:stream_core/stream_core.dart';
 import 'package:stream_lan/stream_lan.dart';
@@ -105,6 +106,42 @@ class _LegacyLanPeer extends _Platform implements PairingGateway {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _SleepingHost extends _LegacyLanPeer implements PairedDeviceGateway {
+  static const mac = (id: 'studio', name: 'Mac', wakeAddress: '02:11:22:33:44:55');
+  static const current = '192.168.1.25:49000';
+  final packets = <String>[];
+  final connections = <String>[];
+  StreamDesktopSize? requestedSize;
+  Completer<_Client>? firstAttempt;
+  Completer<bool>? sending;
+
+  @override
+  String? pairedDeviceId(String address) => address == current ? mac.id : 'other';
+
+  @override
+  List<PairedDevice> offlineDevices(List<DiscoveredPeer> online) =>
+      online.any((peer) => pairedDeviceId(peer.address) == mac.id) ? [] : [mac];
+
+  @override
+  Future<bool> wakeDevice(String id, String address) async {
+    packets.add(address);
+    return sending?.future ?? true;
+  }
+
+  @override
+  Future<_Client> connectDiscovered(
+    String endpoint, {
+    required ViewerOptions options,
+    required Future<bool> Function(String) confirm,
+    required VoidCallback onClosed,
+  }) async {
+    connections.add(endpoint);
+    requestedSize = options.desktopSize;
+    if (connections.length == 1 && firstAttempt != null) return firstAttempt!.future;
+    return _Client();
+  }
+}
+
 void main() {
   group('$DesktopSessionController', () {
     final invitation = PairingInvitation.create(address: '127.0.0.1', port: 41000).code;
@@ -119,6 +156,87 @@ void main() {
     tearDown(() async {
       await controller.shutdown();
       controller.dispose();
+    });
+
+    group('Connecting to an offline computer', () {
+      late _SleepingHost sleeping;
+      late DesktopSessionController client;
+      const mac = _SleepingHost.mac;
+      const size = (width: 1920, height: 1080);
+
+      setUp(() {
+        sleeping = _SleepingHost();
+        client = DesktopSessionController(platform: sleeping, fullscreen: (_) async {});
+      });
+
+      tearDown(() async {
+        await client.shutdown();
+        client.dispose();
+      });
+
+      testWidgets('One click waits for the same identity and connects using the new endpoint', (tester) async {
+        final connecting = client.connectSavedDevice(mac.id, mac.wakeAddress, size);
+        await tester.pump();
+        expect(sleeping.packets, [mac.wakeAddress]);
+        expect(client.isWaking(mac.id), isTrue);
+        sleeping.deviceEvents.add([(name: mac.name, address: '192.168.1.4:49100')]);
+        await tester.pump();
+        expect(sleeping.connections, isEmpty);
+        sleeping.deviceEvents.add([(name: 'Renamed', address: _SleepingHost.current)]);
+        await tester.pump();
+        await connecting;
+        expect(sleeping.connections, [_SleepingHost.current]);
+        expect(sleeping.requestedSize, size);
+        expect(client.isConnected, isTrue);
+        expect(client.offlineDevices, isEmpty);
+        expect(client.isWaking(mac.id), isFalse);
+      });
+
+      testWidgets('A host that drops offline during connection wakes and reconnects once', (tester) async {
+        sleeping.firstAttempt = Completer<_Client>();
+        sleeping.deviceEvents.add([(name: mac.name, address: _SleepingHost.current)]);
+        await tester.pump();
+        final connecting = client.connectDiscovered(_SleepingHost.current, desktopSize: size, confirm: (_) async => false);
+        await tester.pump();
+        expect(sleeping.packets, isEmpty);
+        sleeping.deviceEvents.add([]);
+        await tester.pump();
+        sleeping.firstAttempt!.completeError(TimeoutException('host went to sleep'));
+        await tester.pump();
+        expect(sleeping.packets, [mac.wakeAddress]);
+        sleeping.deviceEvents.add([(name: mac.name, address: _SleepingHost.current)]);
+        await tester.pump();
+        await connecting;
+        expect(sleeping.connections, [_SleepingHost.current, _SleepingHost.current]);
+        expect(client.isConnected, isTrue);
+      });
+
+      testWidgets('A failed wake send ends the attempt without waiting for a heartbeat', (tester) async {
+        sleeping.sending = Completer<bool>()..complete(false);
+        final connecting = client.connectSavedDevice(mac.id, mac.wakeAddress, size);
+        await tester.pump();
+        await connecting;
+        expect(client.statusMessage?.error, WakeFailure.network);
+        expect(client.isConnecting, isFalse);
+      });
+
+      for (final cancel in [true, false]) {
+        testWidgets('Late announcements after ${cancel ? 'cancel' : 'timeout'} never start a connection', (tester) async {
+          if (cancel) sleeping.sending = Completer<bool>();
+          final connecting = client.connectSavedDevice(mac.id, mac.wakeAddress, size);
+          await tester.pump();
+          if (cancel) client.cancelWake();
+          await tester.pump(cancel ? Duration.zero : const Duration(seconds: 21));
+          await connecting;
+          sleeping.sending?.complete(true);
+          expect(client.statusMessage?.error, cancel ? isNull : WakeFailure.timeout);
+          expect(client.isWaking(mac.id), isFalse);
+          sleeping.deviceEvents.add([(name: mac.name, address: _SleepingHost.current)]);
+          await tester.pump();
+          expect(sleeping.connections, isEmpty);
+          expect(client.isConnecting, isFalse);
+        });
+      }
     });
 
     test('Rejects invalid invitations before calling the platform', () async {

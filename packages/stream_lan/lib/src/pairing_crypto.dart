@@ -113,8 +113,15 @@ abstract final class _PairingCrypto {
   }
 
   /// Seals an invitation for the authenticated viewer.
-  static Future<Map<String, Object>> encryptInvitation(PairingInvitation invitation, SecretKey key, List<int> transcript) async {
-    final box = await _cipher.encrypt(utf8.encode(invitation.code), secretKey: key, aad: transcript);
+  static Future<Map<String, Object>> encryptInvitation(
+    PairingInvitation invitation,
+    SecretKey key,
+    List<int> transcript, {
+    WakeOnLan? wake,
+  }) async {
+    // Older viewers expect only the invitation code inside the sealed payload.
+    final payload = wake == null ? invitation.code : jsonEncode({'code': invitation.code, 'wake': wake.address});
+    final box = await _cipher.encrypt(utf8.encode(payload), secretKey: key, aad: transcript);
     return {
       'ciphertext': _PairingMessage.encode(box.cipherText),
       'nonce': _PairingMessage.encode(box.nonce),
@@ -123,7 +130,7 @@ abstract final class _PairingCrypto {
   }
 
   /// Authenticates and opens the received invitation.
-  static Future<PairingInvitation> decryptInvitation(
+  static Future<({PairingInvitation invitation, WakeOnLan? wake})> decryptInvitation(
     Map<String, Object?> message,
     SecretKey key,
     List<int> transcript,
@@ -143,12 +150,20 @@ abstract final class _PairingCrypto {
     } on SecretBoxAuthenticationError {
       throw const LanPairingException(HttpStatus.forbidden);
     }
-    final invitation = PairingInvitation.parse(utf8.decode(plaintext));
+    var code = utf8.decode(plaintext);
+    WakeOnLan? wake;
+    if (code.startsWith('{')) {
+      if (jsonDecode(code) case {'code': final String value, 'wake': final String address}) {
+        code = value;
+        wake = WakeOnLan.parse(address);
+      }
+    }
+    final invitation = PairingInvitation.parse(code);
     if (invitation.endpoint.port != endpoint.port) {
       throw const LanPairingException(HttpStatus.forbidden);
     }
     // Use the interface on which the viewer discovered the host.
-    return PairingInvitation.parse(Uri.parse(invitation.code).replace(host: endpoint.host).toString());
+    return (invitation: PairingInvitation.parse(Uri.parse(invitation.code).replace(host: endpoint.host).toString()), wake: wake);
   }
 
   /// Compares authentication bytes without early exit on differing content.

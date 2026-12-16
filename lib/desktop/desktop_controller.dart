@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:stream_core/stream_core.dart';
 
+import 'paired_device.dart';
+
 /// Physical dimensions and refresh rate of the viewer window's display.
 typedef ViewerMonitor = ({int width, int height, int refreshRate});
 
@@ -84,8 +86,26 @@ abstract class DesktopController extends ChangeNotifier {
   /// Current invitation code, absent while hosting is disabled.
   String? get hostInvitation;
 
+  /// Null when the host does not offer a background mode.
+  bool? get backgroundHosting => null;
+
+  /// Keeps the signed-in desktop available until hosting ends.
+  Future<void> setBackgroundHosting(bool enabled) async {}
+
   /// Nearby devices with their connection endpoints.
   List<DiscoveredPeer> get devices;
+
+  /// Paired computers without a current announcement.
+  List<PairedDevice> get offlineDevices => const [];
+
+  /// Whether a wake packet was sent recently and discovery is still pending.
+  bool isWaking(String id) => false;
+
+  /// Cancels discovery without scheduling a connection later.
+  void cancelWake() {}
+
+  /// Waits for the saved computer to return and connects to its current endpoint.
+  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize) async {}
 
   /// Whether an outgoing handshake is pending.
   bool get isConnecting;

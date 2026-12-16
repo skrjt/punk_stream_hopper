@@ -7,6 +7,7 @@ export 'src/lan_discovery.dart';
 export 'src/lan_pairing.dart';
 export 'src/peer_identity.dart';
 export 'src/signal_exchange.dart';
+export 'src/wake_on_lan.dart';
 
 /// Returns the preferred interface for local network discovery.
 const preferredLanInterface = LanInterfaces.preferred;

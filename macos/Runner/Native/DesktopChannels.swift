@@ -1,7 +1,9 @@
 import AppKit
 import CoreGraphics
 import FlutterMacOS
+import IOKit.pwr_mgt
 import ScreenCaptureKit
+import SystemConfiguration
 
 /// Exposes host display, input and trust operations to Flutter.
 final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
@@ -38,6 +40,9 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
 
   /// Current virtual display lease.
   private var virtualHost: VirtualHost?
+
+  /// macOS expires this activity using the user's normal display sleep timer.
+  private var displayActivity: IOPMAssertionID = 0
 
   /// Listener for capture target changes.
   private var targetEvents: FlutterEventSink?
@@ -80,6 +85,9 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
 
   /// Releases engine resources and stops hosting.
   func detachFromEngine(for registrar: FlutterPluginRegistrar) {
+    Task { @MainActor in
+      (view?.window as? MainFlutterWindow)?.setHostActivity(false)
+    }
     NotificationCenter.default.removeObserver(self)
     targetEvents = nil
     if #available(macOS 13.0, *) {
@@ -116,7 +124,8 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
   }
 
   /// Releases host resources before application exit.
-  @objc private func applicationWillTerminate(_ notification: Notification) {
+  @MainActor @objc private func applicationWillTerminate(_ notification: Notification) {
+    (view?.window as? MainFlutterWindow)?.setHostActivity(false)
     stopHostingDisplay()
   }
 
@@ -142,6 +151,48 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let values = call.arguments as? [String: Any] ?? [:]
     switch call.method {
+    case "startBackgroundHosting", "attachBackgroundDisplay":
+      guard #available(macOS 13.0, *) else {
+        result(hostError("system", "Screen capture requires macOS 13 or later."))
+        return
+      }
+      if let error = permissions(prompt: false) {
+        result(error)
+        return
+      }
+      let preparing = call.method == "startBackgroundHosting"
+      Task { @MainActor in
+        guard let window = view?.window as? MainFlutterWindow else {
+          result(hostError("display", "Host window unavailable."))
+          return
+        }
+        if !preparing { await wakeDisplayIfNeeded() }
+        guard let capture = await backgroundDisplay(preparing: preparing) else {
+          result(hostError("background_display", "macOS did not expose a primary display."))
+          return
+        }
+        if preparing {
+          window.setHostActivity(true)
+          result(nil)
+        } else {
+          pin(capture, result: result)
+        }
+      }
+    case "stopBackgroundHosting":
+      Task { @MainActor in
+        (view?.window as? MainFlutterWindow)?.setHostActivity(false)
+        await closeHostingDisplay()
+        result(nil)
+      }
+    case "wakeAddress":
+      guard let name = values["interface"] as? String,
+        let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface],
+        let adapter = interfaces.first(where: { SCNetworkInterfaceGetBSDName($0) as String? == name })
+      else {
+        result(nil)
+        return
+      }
+      result(SCNetworkInterfaceGetHardwareAddressString(adapter) as String?)
     case "nativeHevcClockUs":
       result(Int64(DispatchTime.now().uptimeNanoseconds / 1000))
     case "startNativeHevcCapture":
@@ -197,6 +248,11 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
       }
       let layout: VirtualDisplayLayout = primary ? (mirror ? .mirrored : .unmirrored) : .extended
       Task { @MainActor in
+        // Only a verified session offer reaches pinInputTarget. Discovery and
+        // enabling hosting must never wake the display.
+        if !benchmarkExistingDisplay {
+          await wakeDisplayIfNeeded()
+        }
         let capture = if benchmarkExistingDisplay {
           existingDisplayForBenchmark(width: width, height: height, refreshRate: refreshRate)
         } else if existing {
@@ -217,12 +273,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
               : "macOS did not provide a separate virtual display."))
           return
         }
-        input.pin(capture.target)
-        result([
-          "sourceId": String(capture.target.id),
-          "width": capture.width,
-          "height": capture.height,
-        ])
+        pin(capture, result: result)
       }
     case "releaseHostingDisplay":
       Task { @MainActor in
@@ -291,6 +342,30 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
           message: "Could not protect or verify trust data.", details: nil)
       }
       DispatchQueue.main.async { result(output) }
+    }
+  }
+
+  /// Requests the same display wake as local activity without injecting input.
+  @MainActor
+  private func wakeDisplayIfNeeded() async {
+    let display = CGMainDisplayID()
+    guard display != kCGNullDirectDisplay, CGDisplayIsAsleep(display) != 0 else { return }
+    let status = IOPMAssertionDeclareUserActivity(
+      "PSH remote desktop connection" as CFString, kIOPMUserActiveLocal, &displayActivity)
+    guard status == kIOReturnSuccess else {
+      NSLog("PSH display wake request failed: %d", status)
+      return
+    }
+
+    // WindowServer can briefly expose the old display geometry after wake.
+    // Bound the wait so a disconnected monitor never blocks virtual capture.
+    for _ in 0..<20 {
+      try? await Task.sleep(nanoseconds: 100_000_000)
+      if Task.isCancelled { return }
+      if CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        return
+      }
     }
   }
 
@@ -369,12 +444,52 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
     }
   }
 
+  /// Only called after an authenticated offer. Preparing a desktop alone
+  /// must not start capture or make input available.
+  private func pin(
+    _ capture: (target: DisplayTarget, width: Int, height: Int), result: FlutterResult
+  ) {
+    input.pin(capture.target)
+    result([
+      "sourceId": String(capture.target.id),
+      "width": capture.width,
+      "height": capture.height,
+    ])
+  }
+
+  /// Prefer the console desktop so that macOS owns both the login prompt and
+  /// its input. A headless host may need a virtual primary before it locks.
+  @MainActor
+  @available(macOS 13.0, *)
+  private func backgroundDisplay(preparing: Bool) async -> (
+    target: DisplayTarget, width: Int, height: Int
+  )? {
+    if let current = await currentDisplay() { return current }
+    if !preparing {
+      // On wake the window server may briefly be unavailable. Never displace
+      // an existing system prompt with a new virtual screen during reconnect.
+      for _ in 0..<10 {
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        if Task.isCancelled { return nil }
+        if let current = await currentDisplay() { return current }
+      }
+      // The physical monitor may have been unplugged since preparation.
+      guard CGMainDisplayID() == kCGNullDirectDisplay else { return nil }
+    }
+    return await configureDisplay(width: 1920, height: 1080, layout: .unmirrored, refreshRate: 60)
+  }
+
   /// Selects the current primary display for capture.
   @MainActor
   @available(macOS 13.0, *)
   private func configureCurrentDisplay() async -> (target: DisplayTarget, width: Int, height: Int)? {
     await closeHostingDisplay()
+    return await currentDisplay()
+  }
 
+  @MainActor
+  @available(macOS 13.0, *)
+  private func currentDisplay() async -> (target: DisplayTarget, width: Int, height: Int)? {
     do {
       let content = try await SCShareableContent.current
       let id = CGMainDisplayID()

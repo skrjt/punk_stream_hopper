@@ -53,6 +53,8 @@ void main() {
       final hostId = base64UrlEncode(List.filled(16, 1)).substring(0, 22);
       final viewerId = base64UrlEncode(List.filled(16, 2)).substring(0, 22);
       final trustedViewers = <String, LanTrustedPeer>{};
+      final learned = <(String, String)>[];
+      final target = WakeOnLan.parse('02:11:22:33:44:55')!;
       LanTrustedPeer? savedHost;
       String? displayedCode;
       var approvals = 0;
@@ -60,6 +62,7 @@ void main() {
         bindAddress: InternetAddress.loopbackIPv4,
         advertisedAddress: '127.0.0.1',
         onOffer: (offer, _) async => 'answer $offer',
+        wakeTarget: target,
         pairing: (
           deviceId: hostId,
           deviceName: 'Host',
@@ -76,22 +79,29 @@ void main() {
       );
       addTearDown(host.close);
 
-      Future<PairingInvitation> connect({LanTrustedPeer? trusted, PairingInvitation? manualInvitation}) => LanPairingClient.request(
-        address: host.invitation.endpoint.host,
-        port: host.invitation.endpoint.port,
-        deviceId: viewerId,
-        name: 'Viewer',
-        trustedPeer: trusted,
-        manualInvitation: manualInvitation,
-        confirm: (code) async {
-          expect(trusted, isNull);
-          displayedCode = code;
-          return true;
-        },
-        saveTrusted: (peer) async {
-          savedHost = peer;
-        },
-      );
+      Future<PairingInvitation> connect({LanTrustedPeer? trusted, PairingInvitation? manualInvitation, bool includeWake = true}) =>
+          LanPairingClient.request(
+            address: host.invitation.endpoint.host,
+            port: host.invitation.endpoint.port,
+            deviceId: viewerId,
+            name: 'Viewer',
+            trustedPeer: trusted,
+            manualInvitation: manualInvitation,
+            confirm: (code) async {
+              expect(trusted, isNull);
+              displayedCode = code;
+              return true;
+            },
+            saveTrusted: (peer) async {
+              savedHost = peer;
+            },
+            saveWake: includeWake
+                ? (id, wake) async {
+                    expect(savedHost?.id, id);
+                    learned.add((id, wake.address));
+                  }
+                : null,
+          );
 
       final manualInvitation = host.invitation;
       await expectLater(
@@ -115,6 +125,11 @@ void main() {
       final second = await connect(trusted: savedHost);
       expect(second.code, isNot(first.code));
       expect(await SignalClient.sendOffer(second, 'second'), 'answer second');
+      expect(learned, [(hostId, target.address), (hostId, target.address)]);
+      expect(host.rearm(), isTrue);
+      final legacy = await connect(trusted: savedHost, includeWake: false);
+      expect(await SignalClient.sendOffer(legacy, 'legacy'), 'answer legacy');
+      expect(learned, hasLength(2));
       expect(approvals, 1);
     });
 

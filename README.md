@@ -32,10 +32,10 @@ PSH follows your system language and falls back to English. Use the globe at the
 
 ## Connect two computers
 
-Open PSH on both computers and keep the host unlocked.
+Open PSH on both computers and keep the host unlocked for pairing.
 
 1. **On the host** (Studio Mac), turn on **Start hosting**. The viewer can connect with hosting turned off.
-2. **On the viewer** (Travel Laptop), select **Studio Mac** under **Devices on your network**. Keep the default settings and click **Request access**. If the host is missing, [use an invitation](#connect-by-invitation).
+2. **On the viewer** (Travel Laptop), select **Studio Mac** under **Paired and nearby devices**. Keep the default settings and click **Request access**. If the host is missing, [use an invitation](#connect-by-invitation).
 3. **On the viewer**, note the six-digit code and click **Confirm**.
 4. **On the host**, check the requesting computer's name. Enter the code from the viewer in **Pairing code** and click **Allow**. Choose **Deny** for an unexpected request.
 
@@ -44,6 +44,27 @@ Open PSH on both computers and keep the host unlocked.
 | ![Travel Laptop displays an example pairing code and the Confirm button](docs/screenshots/pairing-code.png) | ![Studio Mac shows the request from Travel Laptop with the matching code and Allow button](docs/screenshots/approve.png) |
 
 **Next time**, click the trusted computer to reconnect while it accepts connections. Use the gear beside its name to change display or video settings before connecting. To stop accepting connections, turn off hosting on the host.
+
+### Leave a signed-in Mac available
+
+1. Sign in locally, start hosting and [pair your viewer](#connect-two-computers). Check [Mac permissions](#mac-permissions) before leaving the Mac unattended.
+2. Select **Background access on this Mac** below the hosting switch. PSH keeps the system awake during idle time. The display can sleep and macOS can lock normally. Closing the window hides PSH. Click its Dock icon to return.
+3. Lock the Mac and select it on the paired viewer. PSH wakes the display and asks macOS for the current main screen. If you see the macOS lock screen and it accepts remote input, enter your password there. PSH has no separate password form. If the screen is blank or input is blocked, check permissions locally. Test with the monitor unplugged before relying on remote access.
+4. Disconnect the viewer to leave hosting available. **Stop hosting** or quit PSH to end access. After logout or restart, sign in locally and enable hosting again.
+
+Background access uses the main desktop regardless of the viewer's display preset. If there is no usable display during setup, PSH tries to create a virtual primary starting at 1920 × 1080. The virtual display stays available between connections.
+
+> **Use only a trusted network.** Both modes prefer unencrypted `TCP-DIRECT` video when supported, even on the lock screen. Otherwise video uses encrypted WebRTC. Keyboard and pointer events always use WebRTC.
+
+### Reconnect to a sleeping Mac
+
+Paired computers stay in the list while PSH remembers their pairing. A green dot means the host is advertising on your network. A grey dot means PSH cannot see it. It may be asleep, disconnected or no longer hosting.
+
+1. On the Mac, enable [Wake for network access](https://support.apple.com/en-gb/guide/mac-help/mh27905/mac), start hosting and leave PSH running. The network adapter must support [network wake](https://support.apple.com/en-sg/guide/remote-desktop/apd5535ee19/3.10/mac/13.6).
+2. Connect once while the Mac is awake. Updated Mac hosts share the adapter address in the encrypted pairing response. The viewer stores it with the pairing. If it is missing, PSH asks for it on the next offline connection. Use the gear on an offline card to correct it.
+3. On the same local network, **click the Mac as usual**. If it is offline, PSH broadcasts a Wake-on-LAN packet and waits up to 20 seconds for that paired computer to return. It connects automatically at the current address. Click **×** to cancel the wait.
+
+If only the display is asleep, the Mac requests a display wake before capture. The physical screen may light up. Waking a Mac leaves the system lock in place. For a computer you plan to leave unattended, [prepare the signed-in desktop](#leave-a-signed-in-mac-available) before locking it.
 
 ### Connect by invitation
 
@@ -134,7 +155,8 @@ Screen capture requires macOS 13 or later. Open PSH in an unlocked session and a
 
 1. Enable incoming connections. Grant **Screen & System Audio Recording** access in **System Settings → Privacy & Security**. Restart the app if prompted.
 2. Enable incoming connections again and grant **Accessibility** access in the same settings pane.
-3. Connect from the viewer using discovery or an invitation. To configure a trusted computer, open the settings next to its name.
+3. If **Remote Desktop** appears under **Privacy & Security**, check that PSH has permission for unattended access. Test a connection while the Mac is locked. Screen capture and keyboard input at the lock screen depend on macOS and the permissions it grants.
+4. Connect from the viewer using discovery or an invitation. To configure a trusted computer, open the settings next to its name.
 
 macOS ties permissions to the app signature. Debug, Profile and Release have separate identifiers and need separate grants. Switching from an ad hoc signature to an Apple certificate also requires granting permissions again.
 
@@ -180,7 +202,7 @@ Try a software virtual display first. Creating one relies on a private macOS API
 
 See [Chromium's virtual display notes](https://chromium.googlesource.com/chromium/src/+/main/docs/ui/display/multiscreen_testing.md), [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos) and Apple's [High Performance Screen Sharing](https://support.apple.com/guide/remote-desktop/use-high-performance-screen-sharing-apdf8e09f5a9/mac) for background.
 
-Use an active, unlocked session. Access before login, FileVault, locked sessions, the secure UAC desktop and waking a sleeping machine require separate handling.
+PSH requires an existing user session. On a Mac, [background access](#leave-a-signed-in-mac-available) can request the main screen after locking. PSH cannot start a login session after reboot, unlock FileVault or control the secure UAC desktop.
 
 ## Transport and diagnostics
 
@@ -293,6 +315,13 @@ fvm flutter test integration_test/windows_loopback_test.dart -d windows
 fvm flutter test integration_test/macos_loopback_test.dart -d macos
 fvm flutter test integration_test/linux_loopback_test.dart -d linux
 PULSE_SERVER=unix:/tmp/nonexistent-psh-test-pulse fvm flutter test integration_test/linux_loopback_test.dart -d linux
+```
+
+To test background capture on a Mac, start the following test while signed in. Once the test starts, lock the Mac manually during the 20-second delay. The test makes two connections and checks frame delivery and disconnection without sending any input. A successful result does not verify that macOS accepts keyboard input at the lock screen. Check that separately from a paired viewer.
+
+```sh
+fvm flutter test integration_test/macos_loopback_test.dart -d macos \
+  --plain-name "Background hosting reuses" --dart-define=PSH_MANUAL_LOCK_SECONDS=20
 ```
 
 For the Windows or Linux decoder test, supply a low-delay HEVC Annex B file with an AUD before each frame and VPS, SPS and PPS on keyframes. The Linux test also checks overlapping submissions while the viewport changes. For a 5120 × 1440 fixture, run the following command.

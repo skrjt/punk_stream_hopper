@@ -31,6 +31,18 @@ class MacOsDesktopControls {
   /// Checks hosting availability and requests missing permissions.
   Future<void> prepareHosting() => _channel.invokeMethod<void>('prepareHosting');
 
+  /// Holds the user session awake and prepares its desktop before lock.
+  Future<void> startBackgroundHosting() => _channel.invokeMethod<void>('startBackgroundHosting');
+
+  /// Releases the session's display and power leases.
+  Future<void> stopBackgroundHosting() => _channel.invokeMethod<void>('stopBackgroundHosting');
+
+  /// Rechecks the desktop only after a verified offer.
+  Future<({String sourceId, int width, int height})> attachBackgroundDisplay() => _display('attachBackgroundDisplay', null);
+
+  /// Hardware address of the interface selected for hosting, when available.
+  Future<String?> wakeAddress(String network) => _channel.invokeMethod<String>('wakeAddress', {'interface': network});
+
   /// Releases the display after capture and input stop.
   Future<void> releaseHostingDisplay() => _channel.invokeMethod<void>('releaseHostingDisplay');
 
@@ -42,15 +54,17 @@ class MacOsDesktopControls {
     bool mirror = true,
     bool existing = false,
     int refreshRate = 60,
-  }) async {
-    final result = await _channel.invokeMapMethod<String, Object?>('pinInputTarget', {
-      'width': width,
-      'height': height,
-      'primary': primary,
-      if (!mirror) 'mirror': false,
-      if (existing) 'existing': true,
-      if (refreshRate != 60) 'refreshRate': refreshRate,
-    });
+  }) => _display('pinInputTarget', {
+    'width': width,
+    'height': height,
+    'primary': primary,
+    if (!mirror) 'mirror': false,
+    if (existing) 'existing': true,
+    if (refreshRate != 60) 'refreshRate': refreshRate,
+  });
+
+  Future<({String sourceId, int width, int height})> _display(String method, Map<String, Object>? arguments) async {
+    final result = await _channel.invokeMapMethod<String, Object?>(method, arguments);
     if (result case {'sourceId': final String id, 'width': final int width, 'height': final int height}) {
       return (sourceId: id, width: width, height: height);
     }

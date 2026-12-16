@@ -68,6 +68,35 @@ void main() {
       }
     });
 
+    test('Offline cards and optional adapter survive restart without duplicating live devices', () async {
+      final first = await open();
+      final mac = _TrustFixture.peer(7);
+      final other = _TrustFixture.peer(8);
+      await first.remember(mac);
+      await first.remember(other);
+      expect(first.offlineDevices({other.id}).single.wakeAddress, isNull);
+      await first.rememberWake(mac.id, WakeOnLan.parse('02:11:22:33:44:55')!);
+      await first.learnWake(mac.id, WakeOnLan.parse('02:11:22:33:44:66')!);
+
+      final reloaded = await open();
+      expect(reloaded.offlineDevices({other.id}), [(id: mac.id, name: mac.name, wakeAddress: '02:11:22:33:44:55')]);
+      expect(reloaded.offlineDevices({mac.id, other.id}), isEmpty);
+      expect(reloaded.offlineDevices({}), hasLength(2));
+      expect(reloaded.find(mac.id)?.key, mac.key);
+      expect(await entry('punk_stream_hopper.exe/trust.json').readAsString(), isNot(contains('02:11:22:33:44:55')));
+    });
+
+    test('Saving a wake address cannot replace a newer pairing key', () async {
+      final store = await open();
+      final peer = _TrustFixture.peer(7);
+      await store.remember(peer);
+      final another = await open();
+      final key = _TrustFixture.peer(8).key;
+      await another.remember((id: peer.id, name: peer.name, key: key));
+      await store.rememberWake(peer.id, WakeOnLan.parse('02:11:22:33:44:55')!);
+      expect((await open()).find(peer.id)?.key, key);
+    });
+
     test('A new version beside the app bundle gets a fresh identity', () async {
       final macRunner = File.fromUri(installation.uri.resolve('Punk%20Stream%20Hopper.app/Contents/MacOS/punk_stream_hopper'));
       await macRunner.create(recursive: true);

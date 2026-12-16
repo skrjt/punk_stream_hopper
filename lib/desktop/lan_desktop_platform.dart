@@ -10,14 +10,17 @@ import 'package:synchronized/synchronized.dart';
 import '../media/desktop_media.dart';
 import '../media/media_failure.dart';
 import '../platform/native_hevc_controls.dart';
+import 'background_host.dart';
 import 'desktop_client_session.dart';
 import 'install_trust_store.dart';
+import 'paired_device.dart';
 import 'pairing_gateway.dart';
 
 part 'lan_host_session.dart';
 
 /// Coordinates LAN discovery, hosting and viewing for a desktop adapter.
-abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopClientSession>, PairingGateway, DiscoverableHost {
+abstract class LanDesktopPlatform
+    implements RemoteDesktopPlatform<MediaDesktopClientSession>, PairingGateway, DiscoverableHost, PairedDeviceGateway {
   LanDesktopPlatform({
     required this._discovery,
     required this._inputTarget,
@@ -28,7 +31,11 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
     this._routeSource,
     this._releaseDisplay,
     this._targetLost,
+    this.backgroundHost,
   });
+
+  /// Optional user-session operations provided by the native adapter.
+  final BackgroundHostAdapter? backgroundHost;
 
   /// Native input operations bound once for the lifetime of the adapter.
   final ({
@@ -91,6 +98,12 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
   /// Releases held input and detaches the target even after capture failure.
   Future<void> clearInputTarget();
 
+  /// Optional address shared only in a protected pairing response.
+  Future<WakeOnLan?> wakeTarget(String network) async => null;
+
+  /// Whether this host supports direct HEVC video in addition to WebRTC.
+  bool get supportsDirectVideo => false;
+
   /// Keeps WebRTC as the default on hosts with optional HEVC encoders.
   Future<NativeHevcMode> _captureMode() async {
     if (Platform.isMacOS) return NativeHevcMode.automatic;
@@ -135,6 +148,7 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
       host.signaling = await SignalHost.open(
         bindAddress: InternetAddress.anyIPv4,
         advertisedAddress: address,
+        wakeTarget: trust != null && approve != null && interface != null ? await wakeTarget(interface.network.name) : null,
         nativeHevc: await _captureMode(),
         pairing: trust == null || approve == null
             ? null
@@ -301,6 +315,7 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
       trustedPeer: trustedPeer,
       manualInvitation: invitation,
       saveTrusted: trust.remember,
+      saveWake: trust.learnWake,
     );
     return _connectViewer(ticket, options, onClosed, desktop);
   }
@@ -323,6 +338,23 @@ abstract class LanDesktopPlatform implements RemoteDesktopPlatform<MediaDesktopC
 
   @override
   bool isTrustedDiscovered(String endpoint) => _trustedPeerAt(endpoint) != null;
+
+  @override
+  String? pairedDeviceId(String address) => _trustedPeerAt(address)?.id;
+
+  @override
+  List<PairedDevice> offlineDevices(List<DiscoveredPeer> online) =>
+      _trust?.offlineDevices({for (final device in online) ?_discovery?.deviceIdFor(device.address)}) ?? const [];
+
+  @override
+  Future<bool> wakeDevice(String id, String address) async {
+    final trust = _trust;
+    final target = WakeOnLan.parse(address);
+    if (trust == null || trust.find(id) == null || target == null) return false;
+    if (!await LanDiscovery.wake(target)) return false;
+    await trust.rememberWake(id, target);
+    return true;
+  }
 
   /// Looks up saved trust by advertised identity at this endpoint.
   LanTrustedPeer? _trustedPeerAt(String endpoint) {

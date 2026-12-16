@@ -31,10 +31,35 @@ class AppLocalizationsRu extends AppLocalizations {
   String get addDevice => 'Добавить ПК';
 
   @override
-  String get networkDevices => 'Устройства в сети';
+  String get networkDevices => 'Сопряжённые и найденные устройства';
 
   @override
-  String get selectDevice => 'Выберите компьютер, чтобы запросить доступ.';
+  String get deviceOnline => 'В сети';
+
+  @override
+  String get deviceOffline => 'Не в сети';
+
+  @override
+  String get deviceWaking => 'Пробуждаем…';
+
+  @override
+  String get wakeTimeout => 'Компьютер не появился в сети за 20 секунд. Проверьте пробуждение по сети, MAC-адрес и приём в PSH.';
+
+  @override
+  String get wakeAddress => 'MAC-адрес';
+
+  @override
+  String get wakeHelp =>
+      'Один раз укажите MAC-адрес сетевого адаптера. На Mac включите пробуждение для доступа по сети и оставьте приём в PSH включённым. Оба устройства должны быть в одной локальной сети.';
+
+  @override
+  String get wakeInvalid => 'Укажите корректный адрес сетевого адаптера.';
+
+  @override
+  String get wakeFailed => 'Не удалось отправить запрос на пробуждение. Проверьте подключение к локальной сети.';
+
+  @override
+  String get selectDevice => 'Выберите компьютер для подключения. Если он не в сети, PSH попробует его разбудить.';
 
   @override
   String get noDevices => 'Устройств пока нет';
@@ -55,6 +80,22 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get enableRequests => 'Включите приём, чтобы другие устройства могли запросить доступ.';
+
+  @override
+  String get backgroundHosting => 'Фоновый доступ к Mac';
+
+  @override
+  String get backgroundHint => 'Не давать Mac засыпать и будить основной экран при подключении. Экран по-прежнему может блокироваться.';
+
+  @override
+  String get backgroundActive => 'Закрытие окна не остановит приём. TCP-DIRECT передаёт видео без шифрования, включая экран блокировки.';
+
+  @override
+  String get backgroundBusy => 'Сначала завершите входящее подключение, затем измените фоновый доступ.';
+
+  @override
+  String get backgroundDisplay =>
+      'macOS не предоставила доступ к основному экрану. Проверьте разрешения на запись экрана и удалённый рабочий стол на Mac.';
 
   @override
   String get stopHosting => 'Остановить приём';
@@ -187,12 +228,6 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get lanOnlyHint => 'Исключает VPN-адреса при выборе маршрута WebRTC.';
-
-  @override
-  String get backToRequest => 'Вернуться к запросу доступа';
-
-  @override
-  String get useInvitation => 'Подключиться по приглашению';
 
   @override
   String get keyboardHint =>
@@ -478,7 +513,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get sessionEnded => 'Удалённый сеанс завершён';
 
   @override
-  String get discoveryFailed => 'Обнаружение устройств недоступно. Можно подключиться по приглашению';
+  String get discoveryFailed => 'Обнаружение устройств недоступно. Нажмите «Добавить ПК», чтобы подключиться по приглашению.';
 
   @override
   String get updateHost => 'Обновите PSH на удалённом ПК для сопряжения с подтверждением';

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:stream_core/stream_core.dart';
 
 import 'lan_directory.dart';
+import 'wake_on_lan.dart';
 
 /// Interface and IPv4 address for LAN announcements and direct connections.
 typedef LanInterface = ({NetworkInterface network, InternetAddress address});
@@ -148,6 +149,13 @@ final class LanDiscovery {
   /// Returns the advertised identity for a visible endpoint.
   String? deviceIdFor(String address) => _directory.deviceIdFor(address, DateTime.now());
 
+  /// Sends a single local wake packet. Delivery cannot confirm the host woke up.
+  static Future<bool> wake(WakeOnLan target) async {
+    final interface = await LanInterfaces.preferred();
+    if (interface == null || LanInterfaces._virtualInterface.hasMatch(interface.network.name)) return false;
+    return _sendTo(target.packet, interface, _broadcast, () => true, port: 9);
+  }
+
   /// Announces a host at the supplied address.
   void advertise({required String name, required String address, required int port, String? deviceId}) {
     if (_closed) return;
@@ -252,7 +260,13 @@ final class LanDiscovery {
   }
 
   /// Sends one datagram to the specified destination.
-  Future<bool> _sendTo(Uint8List packet, LanInterface? interface, InternetAddress destination, bool Function() isCurrent) async {
+  static Future<bool> _sendTo(
+    Uint8List packet,
+    LanInterface? interface,
+    InternetAddress destination,
+    bool Function() isCurrent, {
+    int port = _port,
+  }) async {
     RawDatagramSocket? socket;
     try {
       socket = await RawDatagramSocket.bind(interface?.address ?? InternetAddress.anyIPv4, 0);
@@ -275,7 +289,7 @@ final class LanDiscovery {
       socket.readEventsEnabled = false;
       socket.writeEventsEnabled = false;
       socket.listen(null, onError: (Object _) {});
-      return socket.send(packet, destination, _port) == packet.length;
+      return socket.send(packet, destination, port) == packet.length;
     } on SocketException {
       return false;
     } finally {

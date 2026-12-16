@@ -9,6 +9,8 @@ import 'package:ffi/ffi.dart';
 import 'package:stream_lan/stream_lan.dart';
 import 'package:synchronized/synchronized.dart';
 
+import 'paired_device.dart';
+
 part 'windows_file_change_time.dart';
 
 /// File identity used to detect application replacement.
@@ -23,8 +25,11 @@ extension on _TrustEnvelope {
   bool matches(_InstallStamp expected, String expectedScope) => stamp == expected && (scope == null || scope == expectedScope);
 }
 
+/// A wake address belongs to the paired installation, not its current IP.
+typedef _StoredPeer = ({LanTrustedPeer identity, WakeOnLan? wake});
+
 /// Authenticated installation identity and indexed peers.
-typedef _TrustState = ({String id, _InstallStamp stamp, Map<String, LanTrustedPeer> peers});
+typedef _TrustState = ({String id, _InstallStamp stamp, Map<String, _StoredPeer> peers});
 
 /// Protects installation data for the current operating system account.
 typedef InstallTrustCipher = ({
@@ -82,10 +87,13 @@ final class InstallTrustStore {
   final InstallTrustCipher? _cipher;
 
   /// Trusted peers ordered by last update.
-  final Map<String, LanTrustedPeer> _peers;
+  final Map<String, _StoredPeer> _peers;
 
   /// Local changes awaiting a successful merge.
-  final _pending = <String, LanTrustedPeer>{};
+  final _pending = <String, _StoredPeer>{};
+
+  /// Metadata edits must never write an old pairing key back to disk.
+  final _pendingWake = <String, WakeOnLan>{};
 
   /// Whether the last storage operation succeeded.
   bool _isPersistent;
@@ -112,7 +120,7 @@ final class InstallTrustStore {
     final stamp = cipher == null ? null : await _stampFor(running);
     final scope = stamp == null ? null : _scopeFor(running, stamp);
     var id = _newId();
-    var peers = <String, LanTrustedPeer>{};
+    var peers = <String, _StoredPeer>{};
     var persistent = false;
     if (cipher != null && stamp != null && scope != null) {
       try {
@@ -137,7 +145,29 @@ final class InstallTrustStore {
   });
 
   /// Looks up an installation by its authenticated identifier.
-  LanTrustedPeer? find(String id) => _peers[id];
+  LanTrustedPeer? find(String id) => _peers[id]?.identity;
+
+  /// Saved computers not currently announcing a reachable endpoint.
+  List<PairedDevice> offlineDevices(Set<String> online) => [
+    for (final entry in _peers.values)
+      if (!online.contains(entry.identity.id)) (id: entry.identity.id, name: entry.identity.name, wakeAddress: entry.wake?.address),
+  ];
+
+  /// Saves only the network adapter for an existing pairing.
+  Future<void> rememberWake(String id, WakeOnLan target) => _saveWake(id, target, replace: true);
+
+  /// Preserve any manual choice when the Mac changes interfaces.
+  Future<void> learnWake(String id, WakeOnLan target) => _saveWake(id, target, replace: false);
+
+  /// Keeps wake metadata bound to its paired identity.
+  Future<void> _saveWake(String id, WakeOnLan target, {required bool replace}) => _disk.synchronized(() async {
+    final peer = _peers[id];
+    if (peer == null || (!replace && peer.wake != null) || peer.wake?.address == target.address) return;
+    _peers[id] = (identity: peer.identity, wake: target);
+    if (_cipher == null) return;
+    _pendingWake[id] = target;
+    await _persist();
+  });
 
   /// Retains a validated snapshot even when persistence fails.
   Future<void> remember(LanTrustedPeer peer) => _disk.synchronized(() async {
@@ -148,10 +178,17 @@ final class InstallTrustStore {
       throw ArgumentError('Invalid trusted device entry');
     }
     final copy = (id: peer.id, name: peer.name, key: List<int>.unmodifiable(peer.key));
-    _put(_peers, copy);
+    final entry = (identity: copy, wake: _peers[peer.id]?.wake);
+    _put(_peers, entry);
+    if (_cipher == null) return;
+    _put(_pending, entry);
+    await _persist();
+  });
+
+  /// Persists queued pairings and network adapter changes under the same lock.
+  Future<void> _persist() async {
     final cipher = _cipher;
     if (cipher == null) return;
-    _put(_pending, copy);
     final stamp = _stamp;
     final scope = _scope;
     if (stamp == null || scope == null || await _stampFor(_executable) != stamp) {
@@ -168,7 +205,7 @@ final class InstallTrustStore {
     } on IOException {
       _isPersistent = false;
     }
-  });
+  }
 
   /// Merges writes from other processes under the installation file lock.
   Future<void> _mergePending(_InstallStamp stamp, String scope, InstallTrustCipher cipher) async {
@@ -183,22 +220,27 @@ final class InstallTrustStore {
       _isPersistent = false;
       return;
     }
-    final merged = saved?.peers ?? <String, LanTrustedPeer>{};
+    final merged = saved?.peers ?? <String, _StoredPeer>{};
     for (final peer in _pending.values) {
-      _put(merged, peer);
+      _put(merged, (identity: peer.identity, wake: merged[peer.identity.id]?.wake ?? peer.wake));
+    }
+    for (final change in _pendingWake.entries) {
+      final peer = merged[change.key];
+      if (peer != null) merged[change.key] = (identity: peer.identity, wake: change.value);
     }
     await _writeState(_directory, (id: deviceId, stamp: stamp, peers: merged), scope, cipher);
     _peers
       ..clear()
       ..addAll(merged);
     _pending.clear();
+    _pendingWake.clear();
     _isPersistent = true;
   }
 
   /// Refreshes recency and evicts the oldest peer at capacity.
-  static void _put(Map<String, LanTrustedPeer> peers, LanTrustedPeer peer) {
-    peers.remove(peer.id);
-    peers[peer.id] = peer;
+  static void _put(Map<String, _StoredPeer> peers, _StoredPeer peer) {
+    peers.remove(peer.identity.id);
+    peers[peer.identity.id] = peer;
     if (peers.length > _maxPeers) peers.remove(peers.keys.first);
   }
 
@@ -356,10 +398,14 @@ final class InstallTrustStore {
       if (plaintext.length > _maxPlaintextBytes) throw const FormatException();
       if (jsonDecode(utf8.decode(plaintext)) case {'deviceId': final String id, 'peers': final List<Object?> entries}
           when PeerIdentity.isValidId(id) && entries.length <= _maxPeers) {
-        final peers = <String, LanTrustedPeer>{};
+        final peers = <String, _StoredPeer>{};
         for (final entry in entries) {
           if (_decodePeer(entry) case final peer? when peer.id != id) {
-            _put(peers, peer);
+            final wake = switch (entry) {
+              {'wake': final String address} => WakeOnLan.parse(address),
+              _ => null,
+            };
+            _put(peers, (identity: peer, wake: wake));
           }
         }
         return (id: id, stamp: envelope.stamp, peers: peers);
@@ -393,7 +439,13 @@ final class InstallTrustStore {
         jsonEncode({
           'deviceId': state.id,
           'peers': [
-            for (final peer in state.peers.values) {'id': peer.id, 'name': peer.name, 'key': base64Url.encode(peer.key)},
+            for (final peer in state.peers.values)
+              {
+                'id': peer.identity.id,
+                'name': peer.identity.name,
+                'key': base64Url.encode(peer.identity.key),
+                if (peer.wake case final wake?) 'wake': wake.address,
+              },
           ],
         }),
       ),

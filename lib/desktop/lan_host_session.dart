@@ -1,7 +1,7 @@
 part of 'lan_desktop_platform.dart';
 
 /// Owns the advertised invitation, input queue and active capture.
-final class _LanHostSession implements HostSession {
+final class _LanHostSession implements BackgroundHostSession {
   _LanHostSession(this._platform, this._discovery, this._releaseDisplay, this._onInvitationChanged, this._deviceId);
 
   /// Capture and input adapter for this host.
@@ -40,6 +40,34 @@ final class _LanHostSession implements HostSession {
   /// Whether incoming commands may still reach the target.
   bool _acceptInput = false;
 
+  /// Held across viewer disconnects, never across hosting sessions.
+  BackgroundHostAdapter? _background;
+
+  @override
+  bool? get backgroundHosting => _platform.backgroundHost == null ? null : _background != null;
+
+  @override
+  Future<void> setBackgroundHosting(bool enabled) => _lifecycle.synchronized(() async {
+    final adapter = _platform.backgroundHost;
+    if (_closing != null || adapter == null || enabled == backgroundHosting) return;
+    if (_active != null) throw BackgroundHostFailure.viewerConnected;
+    if (!enabled) return _stopBackground();
+    try {
+      await adapter.start();
+      _background = adapter;
+    } catch (_) {
+      await adapter.stop();
+      rethrow;
+    }
+  });
+
+  Future<void> _stopBackground() async {
+    final adapter = _background;
+    if (adapter == null) return;
+    await adapter.stop();
+    _background = null;
+  }
+
   @override
   PairingInvitation get invitation => signaling.invitation;
 
@@ -66,7 +94,13 @@ final class _LanHostSession implements HostSession {
     try {
       await Future.wait([signaling.close(), if (_targetChanges case final changes?) changes.cancel()]);
     } finally {
-      await _lifecycle.synchronized(_closePeer);
+      await _lifecycle.synchronized(() async {
+        try {
+          await _closePeer();
+        } finally {
+          await _stopBackground();
+        }
+      });
     }
   }
 
@@ -75,17 +109,22 @@ final class _LanHostSession implements HostSession {
       _lifecycle.synchronized(() async {
         if (_closing != null) throw StateError('Hosting ended');
         try {
-          final display = await _platform.pinInputTarget(
-            desktopSize ?? (width: profile.width, height: profile.height),
-            displayMode,
-            refreshRate: profile.fps > 60 ? profile.fps : 60,
-          );
+          // Reuse the primary desktop prepared before lock. Reconfiguring the
+          // display layout at login can move the prompt off the captured screen.
+          final background = _background;
+          final display = background != null
+              ? await background.attach()
+              : await _platform.pinInputTarget(
+                  desktopSize ?? (width: profile.width, height: profile.height),
+                  displayMode,
+                  refreshRate: profile.fps > 60 ? profile.fps : 60,
+                );
           final session = await DesktopMedia(screen: display).accept(
             offer,
             width: profile.width,
             height: profile.height,
             fps: profile.fps,
-            directTcpAddress: Platform.isMacOS ? InternetAddress(invitation.endpoint.host) : null,
+            directTcpAddress: _platform.supportsDirectVideo ? InternetAddress(invitation.endpoint.host) : null,
             onInput: _onInput,
             onClosed: _connectionLost,
           );
@@ -100,7 +139,7 @@ final class _LanHostSession implements HostSession {
           try {
             await _platform.clearInputTarget();
           } finally {
-            await _releaseDisplay?.call();
+            if (_background == null) await _releaseDisplay?.call();
           }
           rethrow;
         }
@@ -124,7 +163,7 @@ final class _LanHostSession implements HostSession {
       try {
         await session.close();
       } finally {
-        await _releaseDisplay?.call();
+        if (_background == null) await _releaseDisplay?.call();
       }
     }
     if (_closing == null && signaling.rearm()) {

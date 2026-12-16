@@ -62,10 +62,7 @@ class _PairingDialogState extends State<PairingDialog> {
   final _invitation = TextEditingController();
 
   /// Optional address override for another network interface.
-  late final _address = TextEditingController(text: widget.device?.address.split(':').first);
-
-  /// Whether the connection starts with an invitation.
-  late bool _useInvitation = widget.device == null;
+  final _address = TextEditingController();
 
   /// Whether a connection attempt is awaiting completion.
   bool _isConnecting = false;
@@ -110,6 +107,9 @@ class _PairingDialogState extends State<PairingDialog> {
 
   /// Whether the active resolution fields allow submission.
   bool get _hasValidSizes => (_usesExistingScreen || _desktopSizeIsValid) && _video.isValid;
+
+  /// Only manual connections require an invitation.
+  bool get _useInvitation => widget.device == null;
 
   /// Whether the selected host has a saved identity.
   bool get _trusted {
@@ -307,19 +307,6 @@ class _PairingDialogState extends State<PairingDialog> {
           onChanged: _isConnecting ? null : (enabled) => setState(() => _lanOnly = enabled ?? false),
         ),
         if (_errorMessage case final message?) ...[const SizedBox(height: 12), WorkspaceMessage(message: message)],
-        if (widget.device != null && !_isConnecting) ...[
-          const SizedBox(height: 8),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton(
-              onPressed: () => setState(() {
-                _useInvitation = !_useInvitation;
-                _errorMessage = null;
-              }),
-              child: Text(_useInvitation ? context.strings.backToRequest : context.strings.useInvitation),
-            ),
-          ),
-        ],
       ],
     );
   }

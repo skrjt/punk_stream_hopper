@@ -7,8 +7,10 @@ import 'package:stream_core/stream_core.dart';
 import 'package:stream_lan/stream_lan.dart' show LanPairingException;
 import 'package:synchronized/synchronized.dart';
 
+import 'background_host.dart';
 import 'desktop_client_session.dart';
 import 'desktop_controller.dart';
+import 'paired_device.dart';
 import 'pairing_gateway.dart';
 import 'viewer_quality.dart';
 
@@ -51,6 +53,9 @@ final class DesktopSessionController extends DesktopController {
   /// Latest visible hosts in discovery order.
   List<DiscoveredPeer> _devices = const [];
 
+  /// One outgoing connection may be waiting for a specific paired host.
+  ({String id, Completer<void> ready})? _waking;
+
   /// Whether an outgoing handshake is in progress.
   bool _isConnecting = false;
 
@@ -85,10 +90,96 @@ final class DesktopSessionController extends DesktopController {
   String? get hostInvitation => _host?.invitation.code;
 
   @override
+  bool? get backgroundHosting => switch (_host) {
+    final BackgroundHostSession session => session.backgroundHosting,
+    _ => null,
+  };
+
+  @override
+  Future<void> setBackgroundHosting(bool enabled) => _hostOperations.synchronized(() async {
+    final session = _host;
+    if (_closed || session is! BackgroundHostSession) return;
+    try {
+      await session.setBackgroundHosting(enabled);
+      _status = null;
+    } catch (error, stackTrace) {
+      _recordFailure(DesktopEvent.commandFailed, error, stackTrace);
+    }
+    _notify();
+  });
+
+  @override
   PairingRequest? get pairingRequest => _pairing?.request;
 
   @override
   List<DiscoveredPeer> get devices => _devices;
+
+  /// Older adapters may not expose saved devices.
+  PairedDeviceGateway? get _pairedDevices => switch (_platform) {
+    final PairedDeviceGateway gateway => gateway,
+    _ => null,
+  };
+
+  @override
+  List<PairedDevice> get offlineDevices => _pairedDevices?.offlineDevices(_devices) ?? const [];
+
+  @override
+  bool isWaking(String id) => _waking?.id == id;
+
+  @override
+  void cancelWake() {
+    final pending = _waking;
+    _waking = null;
+    if (pending != null && !pending.ready.isCompleted) pending.ready.complete();
+  }
+
+  /// Never select a different computer by its name or the previous IP address.
+  String? _currentEndpoint(String id) {
+    final gateway = _pairedDevices;
+    for (final device in _devices) {
+      if (gateway?.pairedDeviceId(device.address) == id) return device.address;
+    }
+    return null;
+  }
+
+  @override
+  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize) => _connect(null, (onClosed) async {
+    final gateway = _pairedDevices;
+    final pairing = _pairingGateway;
+    if (gateway == null || pairing == null) throw WakeFailure.network;
+    final endpoint = await _resolveSavedDevice(gateway, id, address);
+    return pairing.connectDiscovered(
+      endpoint,
+      options: (profile: null, desktopSize: desktopSize, displayMode: null, tcpOnly: false, lanOnly: false),
+      confirm: (_) async => false,
+      onClosed: onClosed,
+    );
+  });
+
+  /// Waits for the usual discovery heartbeat, including announcements during send.
+  Future<String> _resolveSavedDevice(PairedDeviceGateway gateway, String id, String address) async {
+    final endpoint = _currentEndpoint(id);
+    if (endpoint != null) return endpoint;
+    final ready = Completer<void>();
+    _waking = (id: id, ready: ready);
+    _notify();
+    try {
+      final send = gateway.wakeDevice(id, address).then((sent) {
+        if (!sent && !ready.isCompleted) throw WakeFailure.network;
+        return ready.future;
+      });
+      await Future.any([ready.future, send]).timeout(const Duration(seconds: 20));
+      if (_closed || _waking == null) throw const LanPairingException.cancelledByViewer();
+      return _currentEndpoint(id) ?? (throw WakeFailure.timeout);
+    } on IOException {
+      throw WakeFailure.network;
+    } on TimeoutException {
+      throw WakeFailure.timeout;
+    } finally {
+      _waking = null;
+      _notify();
+    }
+  }
 
   @override
   bool get isConnecting => _isConnecting;
@@ -269,17 +360,29 @@ final class DesktopSessionController extends DesktopController {
     bool tcpOnly = false,
     bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
-  }) => _connect(profile, (onClosed) {
+  }) => _connect(profile, (onClosed) async {
     final platform = _pairingGateway;
     if (platform == null) {
       throw StateError('Connecting through discovery is unavailable');
     }
-    return platform.connectDiscovered(
-      address,
+    final gateway = _pairedDevices;
+    final id = gateway?.pairedDeviceId(address);
+    Future<DesktopClientSession> open(String endpoint) => platform.connectDiscovered(
+      endpoint,
       options: (profile: profile, desktopSize: desktopSize, displayMode: displayMode, tcpOnly: tcpOnly, lanOnly: lanOnly),
       confirm: confirm,
       onClosed: onClosed,
     );
+    try {
+      return await open(address);
+    } catch (error) {
+      // The Mac may have gone to sleep just before its last announcement expired.
+      // Only retry a lost network connection, never a rejected pairing.
+      if (_closed || gateway == null || id == null || (error is! SocketException && error is! TimeoutException)) rethrow;
+      final adapter = offlineDevices.where((device) => device.id == id).firstOrNull?.wakeAddress;
+      if (adapter == null) rethrow;
+      return open(await _resolveSavedDevice(gateway, id, adapter));
+    }
   });
 
   /// Runs one outgoing attempt and reports failure to observers.
@@ -343,6 +446,7 @@ final class DesktopSessionController extends DesktopController {
   Future<void> shutdown() async {
     if (_closed) return;
     _closed = true;
+    cancelWake();
     try {
       await Future.wait([_discovery.cancel(), _clientOperations.synchronized(_closeClient), _hostOperations.synchronized(_closeHost)]);
     } finally {
@@ -433,6 +537,10 @@ final class DesktopSessionController extends DesktopController {
   /// Replaces the visible host snapshot.
   void _updateDevices(List<DiscoveredPeer> values) {
     _devices = values;
+    final pending = _waking;
+    if (pending != null && !pending.ready.isCompleted && _currentEndpoint(pending.id) != null) {
+      pending.ready.complete();
+    }
     _notify();
   }
 

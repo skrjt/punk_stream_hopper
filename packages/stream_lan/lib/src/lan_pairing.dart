@@ -8,6 +8,7 @@ import 'package:stream_core/stream_core.dart';
 
 import 'lan_message.dart';
 import 'peer_identity.dart';
+import 'wake_on_lan.dart';
 
 part 'lan_pairing_client.dart';
 part 'pairing_crypto.dart';
@@ -21,6 +22,7 @@ typedef LanTrustedPeer = ({String id, String name, List<int> key});
 /// Local pairing and authenticated reconnection.
 final class LanPairingHost {
   LanPairingHost({
+    this._wakeTarget,
     required PairingInvitation Function() invitation,
     PairingInvitation Function()? manualInvitation,
     required bool Function() isAvailable,
@@ -36,6 +38,9 @@ final class LanPairingHost {
        _findTrusted = findTrusted,
        _saveTrusted = saveTrusted,
        _approve = approve;
+
+  /// Optional host adapter, sent only to authenticated viewers.
+  final WakeOnLan? _wakeTarget;
 
   /// HTTP path for pairing requests.
   static const path = '/pair';
@@ -217,7 +222,12 @@ final class LanPairingHost {
         ]);
         _requirePending(attempt);
         if (!approved) throw const LanPairingException(HttpStatus.forbidden);
-        final invitation = await _PairingCrypto.encryptInvitation(_invitation(), keys.invitationKey, keys.transcript);
+        final invitation = await _PairingCrypto.encryptInvitation(
+          _invitation(),
+          keys.invitationKey,
+          keys.transcript,
+          wake: body['includeWake'] == true ? _wakeTarget : null,
+        );
         _requirePending(attempt);
         await _saveTrusted((id: attempt.viewer.id, name: attempt.viewer.name, key: keys.trustKey));
         _requirePending(attempt);
@@ -319,7 +329,12 @@ final class LanPairingHost {
     final invitationKey = await _PairingCrypto.trustedInvitationKey(peer.key, transcript);
     try {
       _requireAvailable();
-      final invitation = await _PairingCrypto.encryptInvitation(_invitation(), invitationKey, transcript);
+      final invitation = await _PairingCrypto.encryptInvitation(
+        _invitation(),
+        invitationKey,
+        transcript,
+        wake: body['includeWake'] == true ? _wakeTarget : null,
+      );
       _requireAvailable();
       _requireUnchangedTrust(peer);
       return invitation;

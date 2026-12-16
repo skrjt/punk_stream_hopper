@@ -7,6 +7,7 @@ import 'package:stream_core/stream_core.dart';
 
 import 'lan_message.dart';
 import 'lan_pairing.dart';
+import 'wake_on_lan.dart';
 
 /// Host identity and callbacks for approving and remembering viewers.
 typedef LanPairingConfiguration = ({
@@ -78,6 +79,7 @@ final class SignalHost {
     Future<String> Function(String offer, StreamProfile? profile, StreamDisplayMode? displayMode, StreamDesktopSize? desktopSize)?
     onDesktopOffer,
     LanPairingConfiguration? pairing,
+    WakeOnLan? wakeTarget,
     NativeHevcMode nativeHevc = NativeHevcMode.disabled,
   }) async {
     final server = await HttpServer.bind(bindAddress, 0);
@@ -101,6 +103,7 @@ final class SignalHost {
       if (pairing != null) {
         host._manualInvitation = host._newInvitation();
         host._pairing = LanPairingHost(
+          wakeTarget: wakeTarget,
           invitation: () => host._invitation,
           manualInvitation: () => host.invitation,
           isAvailable: () => !host._closed && host._invitationState == .available,
@@ -294,6 +297,9 @@ enum _InvitationState {
 /// Rejection of a local session negotiation.
 final class SignalException implements Exception {
   const SignalException(this.status);
+
+  /// The host OS declined access to the console during a verified offer.
+  static const displayUnavailable = 423;
 
   /// HTTP status of the rejected negotiation.
   final int status;
