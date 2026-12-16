@@ -85,7 +85,7 @@ typedef _ResolutionSelection = ({StreamDesktopSize? size, bool isValid});
 
 /// Video settings before resolving automatic dimensions.
 class StreamProfileSelection {
-  const StreamProfileSelection({this.size, this.fps, this.isValid = true});
+  const StreamProfileSelection({this.size, this.fps, this.matchMonitorRate = false, this.isValid = true});
 
   /// Explicit video bounds in pixels.
   final StreamDesktopSize? size;
@@ -93,13 +93,17 @@ class StreamProfileSelection {
   /// Explicit frame rate in frames per second.
   final int? fps;
 
+  /// Follow the monitor containing the viewer when the connection starts.
+  final bool matchMonitorRate;
+
   /// Whether custom input satisfies the stream constraints.
   final bool isValid;
 
   /// Resolves a manual profile or returns null for fully automatic quality.
-  StreamProfile? resolve(StreamDesktopSize? desktop) {
-    if (size == null && fps == null) return null;
-    final rate = fps ?? automaticStreamProfile.fps;
+  StreamProfile? resolve(StreamDesktopSize? desktop, {int? monitorFps}) {
+    final requestedRate = matchMonitorRate ? monitorFps : fps;
+    if (size == null && requestedRate == null) return null;
+    final rate = requestedRate ?? automaticStreamProfile.fps;
     final resolution = size;
     if (resolution == null) {
       return StreamGeometry.viewerProfile(
@@ -237,7 +241,8 @@ class _StreamProfileFieldsState extends State<StreamProfileFields> {
   void _notify() => widget.onChanged(
     StreamProfileSelection(
       size: _resolution.size,
-      fps: _frameRate == _FrameRate.monitor ? widget.monitorFps : _frameRate.fps,
+      fps: _frameRate.fps,
+      matchMonitorRate: _frameRate == _FrameRate.monitor,
       isValid: _resolution.isValid,
     ),
   );

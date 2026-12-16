@@ -52,7 +52,9 @@ Open PSH on both computers and keep the host unlocked for pairing.
 3. Lock the Mac and select it on the paired viewer. PSH wakes the display and asks macOS for the current main screen. If you see the macOS lock screen and it accepts remote input, enter your password there. PSH has no separate password form. If the screen is blank or input is blocked, check permissions locally. Test with the monitor unplugged before relying on remote access.
 4. Disconnect the viewer to leave hosting available. **Stop hosting** or quit PSH to end access. After logout or restart, sign in locally and enable hosting again.
 
-Background access uses the main desktop regardless of the viewer's display preset. If there is no usable display during setup, PSH tries to create a virtual primary starting at 1920 × 1080. The virtual display stays available between connections.
+With background access enabled, **Auto** and **Current primary display** use the Mac’s current desktop. If there is no usable display during setup, PSH tries to create a virtual primary starting at 1920 × 1080.
+
+To work independently of a rotated Mac monitor, select **Virtual primary without mirroring** and set **Desktop resolution** to **Match this monitor**. PSH requests the size of the monitor containing the viewer window when you connect and releases the virtual display when you disconnect.
 
 > **Use only a trusted network.** Both modes prefer unencrypted `TCP-DIRECT` video when supported, even on the lock screen. Otherwise video uses encrypted WebRTC. Keyboard and pointer events always use WebRTC.
 

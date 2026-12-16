@@ -558,6 +558,26 @@ void main() {
       expect(surface, findsNothing);
     });
 
+    testWidgets('Unmirrored primary uses the viewer monitor at connect time, including rotation', (tester) async {
+      const address = '192.168.1.4:44112';
+      controller.devices = [(name: 'Studio Mac', address: address)];
+      controller.trustedAddresses.add(address);
+      var monitor = (width: 1440, height: 2560, refreshRate: 60);
+      controller.readMonitor = () async => monitor;
+      await showWorkspace(tester);
+      await tester.tap(find.byTooltip('Connection settings for Studio Mac'));
+      await tester.pumpAndSettle();
+      await selectSetting(tester, 'Host display', 'Virtual primary without mirroring');
+      await selectSetting(tester, 'Frame rate', 'Match monitor refresh rate (60 FPS)');
+      monitor = (width: 5120, height: 1440, refreshRate: 120);
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
+
+      expect(controller.connectionDisplayModes, [StreamDisplayMode.virtualPrimary]);
+      expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
+      expect(controller.connectionProfiles, [(width: 5120, height: 1440, fps: 120)]);
+    });
+
     testWidgets('Windows queries the monitor containing the window', (tester) async {
       controller.readMonitor = const WindowsDesktopControls().viewerDisplay;
       final messenger = tester.binding.defaultBinaryMessenger;

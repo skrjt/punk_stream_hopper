@@ -144,7 +144,7 @@ abstract class LanDesktopPlatform
       final interface = await LanInterfaces.preferred();
       final address = (interface?.address ?? InternetAddress.loopbackIPv4).address;
       Future<String> accept(String offer, StreamProfile? requested, [StreamDisplayMode? mode, StreamDesktopSize? desktopSize]) =>
-          host.acceptOffer(offer, requested ?? profile, mode ?? StreamDisplayMode.primary, desktopSize);
+          host.acceptOffer(offer, requested ?? profile, mode, desktopSize);
       host.signaling = await SignalHost.open(
         bindAddress: InternetAddress.anyIPv4,
         advertisedAddress: address,

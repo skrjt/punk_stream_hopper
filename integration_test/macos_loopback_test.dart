@@ -53,6 +53,46 @@ void main() {
     );
 
     testWidgets(
+      'Background hosting captures an unmirrored virtual primary at the requested desktop size',
+      (tester) async {
+        final mainDisplay = DynamicLibrary.open('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            .lookupFunction<Uint32 Function(), int Function()>('CGMainDisplayID');
+        await tester.runAsync(() async {
+          final platform = MacOsRemoteDesktopPlatform(controls: const MacOsDesktopControls(), discovery: null);
+          final host = await platform.startHosting((width: 1280, height: 720, fps: 30)) as BackgroundHostSession;
+          try {
+            final original = mainDisplay();
+            await host.setBackgroundHosting(true);
+            final invite = host.invitation;
+            final loopback = PairingInvitation.parse(invite.code.replaceFirst(invite.endpoint.host, '127.0.0.1'));
+            const desktop = (width: 1920, height: 1080);
+            final client = await platform.connect(
+              loopback,
+              onClosed: () {},
+              displayMode: StreamDisplayMode.virtualPrimary,
+              desktopSize: desktop,
+              profile: (width: 1280, height: 720, fps: 30),
+            );
+            try {
+              for (var i = 0; i < 50 && client.actualDesktopSize == null; i++) {
+                await Future<void>.delayed(const Duration(milliseconds: 100));
+              }
+              expect(client.actualDesktopSize, desktop);
+              expect(mainDisplay(), isNot(original));
+            } finally {
+              await client.close();
+            }
+          } finally {
+            await host.close();
+            await platform.close();
+          }
+        });
+      },
+      skip: !Platform.isMacOS,
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    testWidgets(
       'macOS shares the current primary display',
       (tester) async {
         final platform = MacOsRemoteDesktopPlatform(controls: const MacOsDesktopControls(), discovery: null);

@@ -120,20 +120,24 @@ class _PairingDialogState extends State<PairingDialog> {
   @override
   void initState() {
     super.initState();
-    final read = widget.controller.readMonitor;
-    if (read != null) unawaited(_readViewerMonitor(read));
+    unawaited(_refreshViewerMonitor());
   }
 
   /// Queries native display geometry while retaining Flutter sizing on failure.
-  Future<void> _readViewerMonitor(Future<ViewerMonitor?> Function() read) async {
+  Future<void> _refreshViewerMonitor() async {
+    final read = widget.controller.readMonitor;
+    if (read == null) return;
+    final connecting = _isConnecting;
+    ViewerMonitor? monitor;
     try {
-      final monitor = await read();
-      if (mounted && monitor != null) setState(() => _viewerMonitor = monitor);
+      monitor = await read();
     } on MissingPluginException {
       // Use Flutter display dimensions when the native query is unavailable.
     } on PlatformException {
-      // The window's monitor can disappear while opening the dialog.
+      // The window's monitor may have disappeared.
     }
+    if (!mounted || connecting != _isConnecting || _viewerMonitor == monitor) return;
+    setState(() => _viewerMonitor = monitor);
   }
 
   @override
@@ -317,14 +321,17 @@ class _PairingDialogState extends State<PairingDialog> {
     if (_isConnecting || !_hasValidSizes || (_useInvitation && invitation.isEmpty)) {
       return;
     }
-    final viewerSize = _viewerDesktopSize();
-    final desktopSize = _usesExistingScreen ? null : _desktopSize ?? viewerSize;
-    final profile = _video.resolve(desktopSize ?? viewerSize);
     setState(() {
       _isConnecting = true;
       _errorMessage = null;
     });
     try {
+      // The window can move to another monitor while the dialog is open.
+      if (_desktopSize == null || _usesExistingScreen || _video.matchMonitorRate) await _refreshViewerMonitor();
+      if (!mounted) return;
+      final viewerSize = _viewerDesktopSize();
+      final desktopSize = _usesExistingScreen ? null : _desktopSize ?? viewerSize;
+      final profile = _video.resolve(desktopSize ?? viewerSize, monitorFps: _monitorFps);
       if (_useInvitation) {
         await widget.controller.connect(
           _applyAddress(invitation),

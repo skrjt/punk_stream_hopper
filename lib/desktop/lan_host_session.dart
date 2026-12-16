@@ -31,8 +31,8 @@ final class _LanHostSession implements BackgroundHostSession {
   /// Lifetime of the pinned display observation.
   StreamSubscription<void>? _targetChanges;
 
-  /// Current media connection.
-  MediaHostSession? _active;
+  /// A viewer releases only the display it requested, never the standby desktop.
+  ({MediaHostSession media, Future<void> Function()? releaseDisplay})? _active;
 
   /// Shared completion for concurrent shutdown requests.
   Future<void>? _closing;
@@ -105,18 +105,18 @@ final class _LanHostSession implements BackgroundHostSession {
   }
 
   /// Binds input to capture geometry and negotiates one authorized viewer.
-  Future<String> acceptOffer(String offer, StreamProfile profile, StreamDisplayMode displayMode, StreamDesktopSize? desktopSize) =>
+  Future<String> acceptOffer(String offer, StreamProfile profile, StreamDisplayMode? displayMode, StreamDesktopSize? desktopSize) =>
       _lifecycle.synchronized(() async {
         if (_closing != null) throw StateError('Hosting ended');
+        // Only automatic and current-screen requests can use the standby desktop.
+        final background = displayMode == null || displayMode == StreamDisplayMode.existing ? _background : null;
+        final releaseDisplay = background == null ? _releaseDisplay : null;
         try {
-          // Reuse the primary desktop prepared before lock. Reconfiguring the
-          // display layout at login can move the prompt off the captured screen.
-          final background = _background;
           final display = background != null
               ? await background.attach()
               : await _platform.pinInputTarget(
                   desktopSize ?? (width: profile.width, height: profile.height),
-                  displayMode,
+                  displayMode ?? StreamDisplayMode.primary,
                   refreshRate: profile.fps > 60 ? profile.fps : 60,
                 );
           final session = await DesktopMedia(screen: display).accept(
@@ -132,14 +132,14 @@ final class _LanHostSession implements BackgroundHostSession {
             await session.close();
             throw StateError('Hosting ended');
           }
-          _active = session;
+          _active = (media: session, releaseDisplay: releaseDisplay);
           _acceptInput = true;
           return session.answer;
         } catch (_) {
           try {
             await _platform.clearInputTarget();
           } finally {
-            if (_background == null) await _releaseDisplay?.call();
+            await releaseDisplay?.call();
           }
           rethrow;
         }
@@ -161,9 +161,9 @@ final class _LanHostSession implements BackgroundHostSession {
       await _inputQueue.synchronized(_platform.clearInputTarget);
     } finally {
       try {
-        await session.close();
+        await session.media.close();
       } finally {
-        if (_background == null) await _releaseDisplay?.call();
+        await session.releaseDisplay?.call();
       }
     }
     if (_closing == null && signaling.rearm()) {

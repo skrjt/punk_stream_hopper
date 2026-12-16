@@ -146,10 +146,8 @@ void main() {
       });
       await host.setBackgroundHosting(true);
       final invite = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
-      Future<String> offer(PairingInvitation ticket) => HttpOverrides.runWithHttpOverrides(
-        () => SignalClient.sendOffer(ticket, 'offer', displayMode: StreamDisplayMode.extended),
-        _LoopbackHttpOverrides(),
-      );
+      Future<String> offer(PairingInvitation ticket) =>
+          HttpOverrides.runWithHttpOverrides(() => SignalClient.sendOffer(ticket, 'offer'), _LoopbackHttpOverrides());
       final wrong = PairingInvitation.create(address: '127.0.0.1', port: invite.endpoint.port);
       await expectLater(offer(wrong), throwsA(isA<SignalException>()));
       expect(calls, ['prepareHosting', 'startBackgroundHosting']);
@@ -191,6 +189,62 @@ void main() {
         'stopBackgroundHosting',
       ]);
     });
+
+    for (final mode in StreamDisplayMode.values) {
+      test('Background hosting respects explicit ${mode.name} and releases only the session display', () async {
+        final webRtc = WebRtcPlatform(messenger)
+          ..localType = 'answer'
+          ..gathersImmediately = true
+          ..install();
+        final calls = <MethodCall>[];
+        messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'attachBackgroundDisplay') return {'sourceId': '0', 'width': 1080, 'height': 1920};
+          if (call.method == 'pinInputTarget') return {'sourceId': '2', 'width': 5120, 'height': 1440};
+          return null;
+        });
+        final host = await macos.startHosting(profile) as BackgroundHostSession;
+        addTearDown(() async {
+          await host.close();
+          await macos.close();
+        });
+        await host.setBackgroundHosting(true);
+        final invite = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
+        await HttpOverrides.runWithHttpOverrides(
+          () => SignalClient.sendOffer(
+            invite,
+            'offer',
+            displayMode: mode,
+            desktopSize: (width: 5120, height: 1440),
+            profile: (width: 1280, height: 720, fps: 30),
+          ),
+          _LoopbackHttpOverrides(),
+        );
+        final existing = mode == StreamDisplayMode.existing;
+        expect(calls.last.method, existing ? 'attachBackgroundDisplay' : 'pinInputTarget');
+        if (!existing) {
+          expect(calls.last.arguments, {
+            'width': 5120,
+            'height': 1440,
+            'primary': mode != StreamDisplayMode.extended,
+            if (mode == StreamDisplayMode.virtualPrimary) 'mirror': false,
+          });
+        }
+        final capture = webRtc.argumentsFor('getDisplayMedia').single as Map;
+        expect(capture['constraints']['video']['deviceId'], {'exact': existing ? '0' : '2'});
+        await webRtc.peerEvent({'event': 'peerConnectionState', 'state': 'disconnected'});
+        await host.setBackgroundHosting(true);
+        expect(host.backgroundHosting, isTrue);
+        expect(calls.map((call) => call.method), [
+          'prepareHosting',
+          'startBackgroundHosting',
+          existing ? 'attachBackgroundDisplay' : 'pinInputTarget',
+          'clearInputTarget',
+          if (!existing) 'releaseHostingDisplay',
+        ]);
+      });
+    }
 
     for (final background in [false, true]) {
       for (final direct in [false, true]) {
