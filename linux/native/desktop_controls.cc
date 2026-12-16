@@ -132,6 +132,25 @@ void DesktopControls::Handle(FlMethodCall* call) {
     } else {
       gtk_window_unfullscreen(window_);
     }
+  } else if (strcmp(name, "viewerDisplay") == 0) {
+    // Viewer geometry is available on Wayland as well as X11, independently
+    // of the host capture target and Flutter's display ID.
+    auto* surface = window_ ? gtk_widget_get_window(GTK_WIDGET(window_)) : nullptr;
+    auto* monitor = surface && !gdk_display_is_closed(display_)
+                        ? gdk_display_get_monitor_at_window(display_, surface)
+                        : nullptr;
+    if (monitor) {
+      GdkRectangle rect;
+      gdk_monitor_get_geometry(monitor, &rect);
+      const int scale = gdk_monitor_get_scale_factor(monitor);
+      const int hz = (gdk_monitor_get_refresh_rate(monitor) + 500) / 1000;
+      g_autoptr(FlValue) result = fl_value_new_map();
+      fl_value_set_string_take(result, "width", fl_value_new_int(rect.width * scale));
+      fl_value_set_string_take(result, "height", fl_value_new_int(rect.height * scale));
+      fl_value_set_string_take(result, "refreshRate", fl_value_new_int(hz));
+      fl_method_call_respond_success(call, result, nullptr);
+      return;
+    }
   } else if (strcmp(name, "checkAudioServer") == 0) {
     return CheckAudioServer(call);
   } else if (strcmp(name, "routeSource") == 0) {

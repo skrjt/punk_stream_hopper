@@ -381,7 +381,13 @@ final class LanPairingHost {
 
 /// Rejection or expiration of a local pairing request.
 final class LanPairingException implements Exception {
-  const LanPairingException(this.status);
+  const LanPairingException(this.status) : cancelledByViewer = false;
+
+  /// The viewer dismissed the code prompt before requesting host approval.
+  const LanPairingException.cancelledByViewer() : status = HttpStatus.forbidden, cancelledByViewer = true;
+
+  /// Distinguishes local cancellation from a denial by the host.
+  final bool cancelledByViewer;
 
   /// HTTP status associated with the rejected request.
   final int status;

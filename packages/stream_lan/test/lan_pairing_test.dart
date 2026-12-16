@@ -218,12 +218,31 @@ void main() {
         return true;
       });
       final port = host.invitation.endpoint.port;
-      await expectLater(_Pairing.request(port, confirm: (_) async => false), throwsA(_Pairing.failure(HttpStatus.forbidden)));
+      await expectLater(
+        _Pairing.request(port, confirm: (_) async => false),
+        throwsA(isA<LanPairingException>().having((e) => e.cancelledByViewer, 'cancelledByViewer', isTrue)),
+      );
       expect(prompts, 0);
       expect(host.trusted, isEmpty);
 
       expect((await _Pairing.request(port)).code, host.invitation.code);
       expect(prompts, 1);
+    });
+
+    test('A viewer timeout cancels the attempt and allows an immediate retry', () async {
+      final host = await _Pairing.open((_) async => true);
+      final port = host.invitation.endpoint.port;
+      // Expire only the viewer prompt. Keep socket and host deadlines intact.
+      final request = runZoned(
+        () => _Pairing.request(port, confirm: (_) => Completer<bool>().future),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) =>
+              parent.createTimer(zone, delay == const Duration(seconds: 55) ? Duration.zero : delay, callback),
+        ),
+      );
+      await expectLater(request, throwsA(_Pairing.failure(HttpStatus.requestTimeout)));
+      expect(host.trusted, isEmpty);
+      expect((await _Pairing.request(port)).code, host.invitation.code);
     });
 
     test('Both peers persist trust for either direction', () async {

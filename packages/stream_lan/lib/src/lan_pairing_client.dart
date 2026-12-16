@@ -68,7 +68,14 @@ abstract final class LanPairingClient {
         manualProof: manualProof,
       );
       try {
-        final confirmed = await confirm(keys.code).timeout(_commitTimeout - _ioTimeout, onTimeout: () => false);
+        var expired = false;
+        final confirmed = await confirm(keys.code).timeout(
+          _commitTimeout - _ioTimeout,
+          onTimeout: () {
+            expired = true;
+            return false;
+          },
+        );
         final proof = await _PairingCrypto.firstProof(keys, confirm: confirmed);
         final request = {
           'step': confirmed ? 'finish' : 'cancel',
@@ -78,7 +85,8 @@ abstract final class LanPairingClient {
         };
         if (!confirmed) {
           await _cancelFirst(client, endpoint, request);
-          throw const LanPairingException(HttpStatus.forbidden);
+          if (expired) throw const LanPairingException(HttpStatus.requestTimeout);
+          throw const LanPairingException.cancelledByViewer();
         }
         final finish = await _post(client, endpoint, request).timeout(_approvalTimeout + _ioTimeout);
         final invitation = await _PairingCrypto.decryptInvitation(finish, keys.invitationKey, keys.transcript, endpoint);

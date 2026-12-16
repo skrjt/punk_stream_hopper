@@ -15,6 +15,15 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   final unavailableAudio = Platform.environment['PULSE_SERVER'] == 'unix:/tmp/nonexistent-psh-test-pulse';
   group('$LinuxRemoteDesktopPlatform', () {
+    testWidgets('Reads the GTK viewer monitor without starting capture', (tester) async {
+      await tester.pumpWidget(const SizedBox.expand());
+      final monitor = await const LinuxDesktopControls().viewerDisplay();
+      expect(monitor, isNotNull);
+      expect(monitor!.width, greaterThan(0));
+      expect(monitor.height, greaterThan(0));
+      expect(monitor.refreshRate, greaterThanOrEqualTo(0));
+    }, skip: !Platform.isLinux);
+
     testWidgets('Resolves the local IPv4 route without starting capture', (tester) async {
       const controls = LinuxDesktopControls();
       expect(await controls.routeSource(Uri.parse('http://127.0.0.2:12345')), '127.0.0.1');

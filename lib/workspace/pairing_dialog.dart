@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/desktop_controller.dart';
+import '../desktop/viewer_display.dart';
 import '../l10n/strings.dart';
 import 'stream_profile_fields.dart';
 import 'workspace_panel.dart';
@@ -370,14 +371,7 @@ class _PairingDialogState extends State<PairingDialog> {
   }
 
   /// Resolves physical pixel dimensions within the desktop budget.
-  StreamDesktopSize _viewerDesktopSize() {
-    final pixels = View.of(context).display.size;
-    final monitor = _viewerMonitor;
-    return StreamGeometry.viewerDesktop(
-      width: monitor?.width.toDouble() ?? pixels.width,
-      height: monitor?.height.toDouble() ?? pixels.height,
-    );
-  }
+  StreamDesktopSize _viewerDesktopSize() => ViewerDisplay.desktop(View.of(context), monitor: _viewerMonitor);
 
   /// Displays a code and waits for the viewer's decision.
   Future<bool> _confirmPairing(String code) async {

@@ -11,6 +11,7 @@ import 'desktop/install_trust_store.dart';
 import 'desktop/language_preference.dart';
 import 'desktop/linux_remote_desktop_platform.dart';
 import 'desktop/macos_remote_desktop_platform.dart';
+import 'desktop/viewer_display.dart';
 import 'desktop/windows_remote_desktop_platform.dart';
 import 'l10n/generated/app_localizations.dart';
 import 'l10n/strings.dart';
@@ -65,7 +66,7 @@ class _SessionLifecycle extends StatefulWidget {
           viewerDisplay: _viewerDisplay,
         ),
         fullscreen: linux.setFullscreen,
-        readMonitor: _viewerMonitor,
+        readMonitor: linux.viewerDisplay,
       ),
       'macos' => DesktopSessionController(
         platform: MacOsRemoteDesktopPlatform(
@@ -95,13 +96,18 @@ class _SessionLifecycle extends StatefulWidget {
 
   /// Reports the viewer's physical resolution and refresh rate.
   static Future<ViewerMonitor?> _viewerMonitor() async {
-    final display = PlatformDispatcher.instance.implicitView?.display;
-    if (display == null) return null;
+    final view = PlatformDispatcher.instance.implicitView;
+    if (view == null) return null;
+    final display = ViewerDisplay.screen(view);
+    if (display == null || !display.size.isFinite || display.size.isEmpty || !display.refreshRate.isFinite) return null;
     return (width: display.size.width.round(), height: display.size.height.round(), refreshRate: display.refreshRate.round());
   }
 
   /// Physical display dimensions when a Flutter view is available.
-  static Size? _viewerDisplay() => PlatformDispatcher.instance.implicitView?.display.size;
+  static Size? _viewerDisplay() {
+    final view = PlatformDispatcher.instance.implicitView;
+    return view == null ? null : ViewerDisplay.size(view);
+  }
 
   /// Keeps manual connection available when discovery cannot start.
   static Future<LanDiscovery?> _openDiscovery() async {

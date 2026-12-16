@@ -135,6 +135,23 @@ void main() {
       expect(controller.statusMessage?.error, isA<UnsupportedError>());
     });
 
+    test('Cancelling locally clears the pending session without hiding host denials', () async {
+      final first = controller.connect(invitation);
+      await platform.entered.future;
+      platform.connection.completeError(const LanPairingException.cancelledByViewer());
+      await first;
+      expect(controller.isConnecting, isFalse);
+      expect(controller.statusMessage, isNull);
+
+      platform.connection = Completer<_Client>();
+      final retry = controller.connect(invitation);
+      await Future<void>.delayed(Duration.zero);
+      const denied = LanPairingException(HttpStatus.forbidden);
+      platform.connection.completeError(denied);
+      await retry;
+      expect(controller.statusMessage?.error, denied);
+    });
+
     test('Requests a host update after an invitation returns 404', () async {
       final legacy = _LegacyLanPeer();
       final client = DesktopSessionController(platform: legacy, fullscreen: (_) async {});

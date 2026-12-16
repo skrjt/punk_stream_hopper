@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/desktop_controller.dart';
+import '../desktop/viewer_display.dart';
 import '../l10n/strings.dart';
 import 'desktop_workspace.dart';
 import 'host_invitation_dialog.dart';
@@ -114,8 +115,7 @@ class _DesktopPageState extends State<DesktopPage> {
       return;
     }
 
-    final size = View.of(context).display.size;
-    final desktop = StreamGeometry.viewerDesktop(width: size.width, height: size.height);
+    final desktop = ViewerDisplay.desktop(View.of(context));
     await _run(() async {
       var needsConfirmation = false;
       await _controller.connectDiscovered(

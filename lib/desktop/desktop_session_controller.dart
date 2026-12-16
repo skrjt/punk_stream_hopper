@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:stream_core/stream_core.dart';
+import 'package:stream_lan/stream_lan.dart' show LanPairingException;
 import 'package:synchronized/synchronized.dart';
 
 import 'desktop_client_session.dart';
@@ -290,6 +291,7 @@ final class DesktopSessionController extends DesktopController {
         try {
           await _openClient(open, profile);
         } catch (error, stackTrace) {
+          if (error is LanPairingException && error.cancelledByViewer) return;
           _recordFailure(DesktopEvent.connectFailed, error, stackTrace);
         } finally {
           _isConnecting = false;
