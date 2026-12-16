@@ -6,6 +6,7 @@ import 'package:stream_core/stream_core.dart';
 import '../desktop/desktop_controller.dart';
 import '../l10n/strings.dart';
 import '../media/media_failure.dart';
+import 'session_shortcut.dart';
 import 'stream_profile_fields.dart';
 import 'workspace_panel.dart';
 
@@ -35,8 +36,8 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
   /// Whether the current resolution can be submitted.
   bool _profileIsValid = true;
 
-  /// Draft overlay visibility.
-  late bool _showDiagnostics = widget.controller.showStreamDiagnostics;
+  /// Draft overlay detail level.
+  late StreamStatisticsMode _statisticsMode = widget.controller.statisticsMode;
 
   /// Draft permission to share clipboard text.
   late bool _clipboardSyncEnabled = widget.controller.clipboardSyncEnabled;
@@ -54,7 +55,20 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
   StreamDesktopSize? get _desktopSize => widget.controller.actualDesktopSize ?? widget.controller.requestedDesktopSize;
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context) => Focus(
+    autofocus: true,
+    onKeyEvent: (_, event) {
+      if (_isApplying || SessionShortcut.match(event, fullscreen: false) != SessionShortcut.cycleStatistics) {
+        return KeyEventResult.ignored;
+      }
+      setState(() => _statisticsMode = _statisticsMode.next);
+      return KeyEventResult.handled;
+    },
+    child: _buildDialog(context),
+  );
+
+  /// Shows the draft values until the viewer applies or discards them.
+  Widget _buildDialog(BuildContext context) => PopScope(
     canPop: !_isApplying,
     child: AlertDialog(
       scrollable: true,
@@ -86,12 +100,8 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
               value: _reduceQualityWhenUnfocused,
               onChanged: _isApplying ? null : (enabled) => setState(() => _reduceQualityWhenUnfocused = enabled),
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.strings.showStatistics),
-              value: _showDiagnostics,
-              onChanged: _isApplying ? null : (visible) => setState(() => _showDiagnostics = visible),
-            ),
+            const Divider(height: 24),
+            _buildStatisticsSelector(context),
             if (_error case final message?) WorkspaceMessage(message: message),
           ],
         ),
@@ -103,6 +113,77 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
           child: Text(_isApplying ? context.strings.applying : context.strings.apply),
         ),
       ],
+    ),
+  );
+
+  /// Presents the overlay modes and their keyboard binding together.
+  Widget _buildStatisticsSelector(BuildContext context) {
+    final theme = Theme.of(context);
+    final strings = context.strings;
+    final shortcut = SessionShortcut.cycleStatistics.activator;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(strings.streamStatistics, style: theme.textTheme.titleMedium),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (shortcut.shift) ...[
+                  _keyLabel(theme, 'Shift'),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: Text('+', style: theme.textTheme.labelSmall),
+                  ),
+                ],
+                _keyLabel(theme, shortcut.trigger.keyLabel),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        SegmentedButton<StreamStatisticsMode>(
+          expandedInsets: EdgeInsets.zero,
+          showSelectedIcon: false,
+          style: SegmentedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            selectedBackgroundColor: theme.colorScheme.primary,
+            selectedForegroundColor: theme.colorScheme.onPrimary,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          segments: [
+            for (final mode in StreamStatisticsMode.values)
+              ButtonSegment(
+                value: mode,
+                label: Text(switch (mode) {
+                  StreamStatisticsMode.full => strings.statisticsFull,
+                  StreamStatisticsMode.compact => strings.statisticsCompact,
+                  StreamStatisticsMode.hidden => strings.statisticsHidden,
+                }),
+              ),
+          ],
+          selected: {_statisticsMode},
+          onSelectionChanged: _isApplying ? null : (modes) => setState(() => _statisticsMode = modes.single),
+        ),
+      ],
+    );
+  }
+
+  /// A keycap matching the session toolbar colors.
+  Widget _keyLabel(ThemeData theme, String label) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: theme.colorScheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(6),
+      border: Border.all(color: theme.colorScheme.outline),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      child: Text(label, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.onSurface)),
     ),
   );
 
@@ -119,7 +200,7 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
         await controller.updateStreamProfile(_profile);
       }
       if (!mounted) return;
-      controller.setShowStreamDiagnostics(_showDiagnostics);
+      controller.setStatisticsMode(_statisticsMode);
       controller.setClipboardSyncEnabled(_clipboardSyncEnabled);
       controller.setReduceQualityWhenUnfocused(_reduceQualityWhenUnfocused);
       Navigator.of(context).pop();

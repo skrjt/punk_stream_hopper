@@ -1,13 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/desktop_controller.dart';
 import '../l10n/strings.dart';
 import 'remote_input_surface.dart';
+import 'session_shortcut.dart';
 import 'stream_settings.dart';
 import 'workspace_panel.dart';
 
@@ -26,7 +26,7 @@ class RemoteDesktopView extends StatelessWidget {
   final DesktopController controller;
 
   /// Feedback associated with the current connection.
-  final String? status;
+  final DesktopStatus? status;
 
   /// Requests termination of the outgoing session.
   final VoidCallback onDisconnect;
@@ -42,11 +42,16 @@ class RemoteDesktopView extends StatelessWidget {
     final fullscreen = controller.isFullscreen;
     return Focus(
       autofocus: true,
-      onKeyEvent: (_, event) {
-        if (!fullscreen || event.logicalKey != LogicalKeyboardKey.escape) {
-          return KeyEventResult.ignored;
+      onKeyEvent: (node, event) {
+        switch (SessionShortcut.match(event, fullscreen: fullscreen)) {
+          case SessionShortcut.exitFullscreen:
+            node.requestFocus();
+            onFullscreen();
+          case SessionShortcut.cycleStatistics:
+            controller.setStatisticsMode(controller.statisticsMode.next);
+          case null:
+            return KeyEventResult.ignored;
         }
-        if (event is KeyDownEvent) onFullscreen();
         return KeyEventResult.handled;
       },
       child: fullscreen ? _buildFullscreen(context) : _buildWindowed(context),
@@ -57,7 +62,7 @@ class RemoteDesktopView extends StatelessWidget {
   Widget _buildFullscreen(BuildContext context) => Stack(
     fit: StackFit.expand,
     children: [
-      _buildViewport(message: status),
+      _buildViewport(context),
       Positioned(
         top: 0,
         left: 0,
@@ -75,12 +80,12 @@ class RemoteDesktopView extends StatelessWidget {
       if (status case final message?)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-          child: WorkspaceMessage(message: message),
+          child: WorkspaceMessage(message: message.describe(context.strings)),
         ),
       Expanded(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
-          child: ClipRRect(borderRadius: BorderRadius.circular(14), child: _buildViewport()),
+          child: ClipRRect(borderRadius: BorderRadius.circular(14), child: _buildViewport(context)),
         ),
       ),
       Padding(
@@ -91,8 +96,11 @@ class RemoteDesktopView extends StatelessWidget {
   );
 
   /// Keeps video and pointer input in the same bounds.
-  Widget _buildViewport({String? message}) {
-    final diagnostics = controller.showStreamDiagnostics ? controller.streamDiagnostics : null;
+  Widget _buildViewport(BuildContext context) {
+    final mode = controller.statisticsMode;
+    final diagnostics = mode == StreamStatisticsMode.hidden ? null : controller.streamDiagnostics;
+    final temporaryTrust = status?.event == DesktopEvent.temporaryTrust;
+    final message = controller.isFullscreen && !temporaryTrust ? status?.describe(context.strings) : null;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -113,6 +121,7 @@ class RemoteDesktopView extends StatelessWidget {
                       alignment: AlignmentDirectional.bottomEnd,
                       child: _DiagnosticsOverlay(
                         diagnostics: diagnostics,
+                        showTrustNotice: controller.isFullscreen && temporaryTrust,
                         controller: controller,
                         backgroundQuality: controller.backgroundQualityRequested,
                         automaticFrameRateLimit: controller.automaticFrameRateLimit,
@@ -180,6 +189,7 @@ class RemoteDesktopView extends StatelessWidget {
 class _DiagnosticsOverlay extends StatelessWidget {
   const _DiagnosticsOverlay({
     required this.diagnostics,
+    required this.showTrustNotice,
     required this.controller,
     required this.backgroundQuality,
     required this.automaticFrameRateLimit,
@@ -187,6 +197,9 @@ class _DiagnosticsOverlay extends StatelessWidget {
 
   /// Latest received network and video measurements.
   final ValueListenable<StreamDiagnostics?> diagnostics;
+
+  /// Whether detailed statistics should include a temporary-trust reminder.
+  final bool showTrustNotice;
 
   /// Source of requested quality and actual geometry.
   final DesktopController controller;
@@ -226,9 +239,46 @@ class _DiagnosticsOverlay extends StatelessWidget {
       final strings = context.strings;
       String decimal(double value) =>
           strings.localeName == 'ru' ? value.toStringAsFixed(1).replaceFirst('.', ',') : value.toStringAsFixed(1);
+      final health = StreamHealth.assess(sample);
+      final frameRate = '${fps?.toStringAsFixed(0) ?? '—'} FPS';
+      final directVideo = protocol == 'tcp-direct';
+      final latencyLabel = directVideo ? strings.controlLatency : strings.networkLatency;
+      if (controller.statisticsMode == StreamStatisticsMode.compact) {
+        final theme = Theme.of(context);
+        final latency = strings.compactRtt(roundTrip == null ? '—' : decimal(roundTrip));
+        final separator = Text('  ·  ', style: TextStyle(color: theme.colorScheme.onSurfaceVariant));
+        return Semantics(
+          container: true,
+          label: strings.streamStatistics,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(color: theme.colorScheme.surface.withValues(alpha: 0.9), shape: const StadiumBorder()),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: DefaultTextStyle(
+                  style: theme.textTheme.labelMedium!.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _StreamQualityIndicator(health: health, latencyLabel: latencyLabel, dotOnly: true),
+                      const SizedBox(width: 8),
+                      Text(latency, semanticsLabel: '$latencyLabel $latency'),
+                      separator,
+                      Text(frameRate),
+                      separator,
+                      Text(strings.bitrate(bitrate == null ? '—' : decimal(bitrate))),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
       final video = [
         if (width != null && height != null) '$width × $height',
-        if (fps != null) '${fps.toStringAsFixed(0)} FPS',
+        if (fps != null) frameRate,
         if (bitrate != null) strings.bitrate(decimal(bitrate)),
         ?codec,
       ];
@@ -240,8 +290,6 @@ class _DiagnosticsOverlay extends StatelessWidget {
         if (requested != null && requested != desktop) strings.requestedSize(requested.width, requested.height),
         if (target != null) strings.targetSize(target.width, target.height),
       ];
-      final directVideo = protocol == 'tcp-direct';
-      final latencyLabel = directVideo ? strings.controlLatency : strings.networkLatency;
       final network = [
         if (protocol != null) directVideo ? 'TCP-DIRECT' : protocol,
         if (roundTrip != null) strings.roundTrip(latencyLabel, decimal(roundTrip)),
@@ -260,7 +308,6 @@ class _DiagnosticsOverlay extends StatelessWidget {
         if (keyFrames != null && keyFrames > 0) strings.keyFrameCount(keyFrames),
         if (freezes != null && freezes > 0) strings.freezeCount(freezes),
       ];
-      final health = StreamHealth.assess(sample);
       final hostVideo = <String>[];
       final hostLink = <String>[];
       if (host != null) {
@@ -311,6 +358,15 @@ class _DiagnosticsOverlay extends StatelessWidget {
                   if (hostVideo.isNotEmpty) Text(hostVideo.join(' · ')),
                   if (hostLink.isNotEmpty) Text(hostLink.join(' · ')),
                   _StreamQualityIndicator(health: health, latencyLabel: latencyLabel),
+                  if (showTrustNotice)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        strings.temporaryTrustShort,
+                        semanticsLabel: strings.temporaryTrust,
+                        style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -323,7 +379,10 @@ class _DiagnosticsOverlay extends StatelessWidget {
 
 /// Shows the playback rating and the strongest symptom behind it.
 class _StreamQualityIndicator extends StatelessWidget {
-  const _StreamQualityIndicator({required this.health, required this.latencyLabel});
+  const _StreamQualityIndicator({required this.health, required this.latencyLabel, this.dotOnly = false});
+
+  /// Uses a single colored dot in the compact overlay.
+  final bool dotOnly;
 
   /// Playback assessment for the current interval.
   final StreamHealth health;
@@ -356,6 +415,9 @@ class _StreamQualityIndicator extends StatelessWidget {
       StreamQuality.poor => (context.strings.poor, const Color(0xFFFF7575)),
       null => (context.strings.insufficient, Theme.of(context).colorScheme.onSurfaceVariant),
     };
+    if (dotOnly) {
+      return Icon(Icons.circle, size: 9, color: color, semanticLabel: '${context.strings.streamQuality}$label');
+    }
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

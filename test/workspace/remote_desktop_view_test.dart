@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:punk_stream_hopper/desktop/desktop_controller.dart';
@@ -16,7 +17,7 @@ class _FullscreenDesktop extends DesktopController {
   final ValueNotifier<StreamDiagnostics?> streamDiagnostics = ValueNotifier(null);
 
   @override
-  bool showStreamDiagnostics = true;
+  StreamStatisticsMode statisticsMode = StreamStatisticsMode.full;
 
   @override
   bool reduceQualityWhenUnfocused = true;
@@ -31,6 +32,13 @@ class _FullscreenDesktop extends DesktopController {
   StreamProfile? requestedStreamProfile;
 
   final buttons = <(int, bool, double, double)>[];
+  final keys = <(int, bool)>[];
+
+  @override
+  void key(int usbHidUsage, bool pressed) => keys.add((usbHidUsage, pressed));
+
+  @override
+  void releaseInput() {}
 
   @override
   String? get hostInvitation => null;
@@ -41,10 +49,31 @@ class _FullscreenDesktop extends DesktopController {
   @override
   double get remoteAspectRatio => 16 / 9;
 
-  static StreamDiagnostics sample({double? roundTripMs, bool direct = false}) => (
+  Future<void> showSession(WidgetTester tester, {Locale locale = const Locale('en'), DesktopStatus? status, VoidCallback? onFullscreen}) =>
+      tester.pumpWidget(
+        MaterialApp(
+          locale: locale,
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: this,
+              builder: (_, _) => RemoteDesktopView(
+                controller: this,
+                status: status,
+                onDisconnect: () {},
+                onFullscreen: onFullscreen ?? () => fail('Unexpected full-screen change'),
+                onStopHosting: null,
+              ),
+            ),
+          ),
+        ),
+      );
+
+  static StreamDiagnostics sample({double? roundTripMs, double? fps = 57, bool direct = false}) => (
     width: 3840,
     height: 2160,
-    fps: 57,
+    fps: fps,
     bitrateMbps: 12.5,
     jitterMs: direct ? null : 34,
     jitterBufferMs: direct ? null : 26,
@@ -77,8 +106,8 @@ class _FullscreenDesktop extends DesktopController {
   }
 
   @override
-  void setShowStreamDiagnostics(bool visible) {
-    showStreamDiagnostics = visible;
+  void setStatisticsMode(StreamStatisticsMode mode) {
+    statisticsMode = mode;
     notifyListeners();
   }
 
@@ -122,22 +151,7 @@ void main() {
       final controller = _FullscreenDesktop();
       addTearDown(controller.dispose);
       var exited = false;
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('en'),
-          supportedLocales: AppLocalizations.supportedLocales,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          home: Scaffold(
-            body: RemoteDesktopView(
-              controller: controller,
-              status: null,
-              onDisconnect: () {},
-              onFullscreen: () => exited = true,
-              onStopHosting: null,
-            ),
-          ),
-        ),
-      );
+      await controller.showSession(tester, onFullscreen: () => exited = true);
 
       final texture = find.byKey(const ValueKey('fullscreen-texture'));
       expect(tester.getRect(texture), const Rect.fromLTWH(400, 0, 800, 450));
@@ -171,16 +185,7 @@ void main() {
       final controller = _FullscreenDesktop();
       addTearDown(controller.dispose);
       controller.streamDiagnostics.value = _FullscreenDesktop.sample(roundTripMs: 1.7, direct: true);
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('en'),
-          supportedLocales: AppLocalizations.supportedLocales,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          home: Scaffold(
-            body: RemoteDesktopView(controller: controller, status: null, onDisconnect: () {}, onFullscreen: () {}, onStopHosting: null),
-          ),
-        ),
-      );
+      await controller.showSession(tester);
 
       final latency = find.text('TCP-DIRECT · Control latency (RTT) 1.7 ms');
       expect(latency, findsOneWidget);
@@ -208,24 +213,115 @@ void main() {
       expect(find.text('Not enough data'), findsOneWidget);
     });
 
+    testWidgets('Shift+F8 cycles only local statistics and preserves full-screen input', (tester) async {
+      final controller = _FullscreenDesktop();
+      addTearDown(controller.dispose);
+      controller.streamDiagnostics.value = _FullscreenDesktop.sample(roundTripMs: 1.7, direct: true);
+      await controller.showSession(tester, status: const DesktopStatus(DesktopEvent.temporaryTrust));
+      await tester.pumpAndSettle();
+      final notice = find.text('Trust lasts until you quit PSH');
+      expect(find.textContaining('Secure storage'), findsNothing);
+      expect(tester.getRect(notice).top, greaterThan(tester.getRect(find.text('Excellent')).bottom));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.f8);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.f8);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.f8);
+      await tester.pump();
+
+      expect(controller.statisticsMode, StreamStatisticsMode.compact);
+      expect(notice, findsNothing);
+      expect(find.textContaining('H.264'), findsNothing);
+      final rtt = find.text('RTT 1.7 ms');
+      final bitrate = find.text('12.5 Mbps');
+      expect(tester.getCenter(rtt).dy, tester.getCenter(bitrate).dy);
+      expect(tester.widget<Icon>(find.byIcon(Icons.circle)).color, const Color(0xFF75E699));
+      controller.streamDiagnostics.value = _FullscreenDesktop.sample(direct: true);
+      await tester.pump();
+      expect(rtt, findsNothing);
+      expect(find.text('RTT — ms'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+      await tester.pump();
+      expect(controller.statisticsMode, StreamStatisticsMode.hidden);
+      expect(find.textContaining('RTT'), findsNothing);
+      expect(bitrate, findsNothing);
+      expect(notice, findsNothing);
+      expect(find.byIcon(Icons.circle), findsNothing);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(controller.statisticsMode, StreamStatisticsMode.full);
+      expect(notice, findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+      expect(controller.keys, [
+        (PhysicalKeyboardKey.shiftLeft.usbHidUsage, true),
+        (PhysicalKeyboardKey.shiftLeft.usbHidUsage, false),
+        (PhysicalKeyboardKey.f8.usbHidUsage, true),
+        (PhysicalKeyboardKey.f8.usbHidUsage, false),
+      ]);
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('Compact statistics keep the actual frame rate on one line in narrow windows', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 240));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = _FullscreenDesktop();
+      addTearDown(controller.dispose);
+      controller.setStatisticsMode(StreamStatisticsMode.compact);
+      controller.streamDiagnostics.value = _FullscreenDesktop.sample(roundTripMs: 1.7, fps: 119.9);
+      await controller.showSession(tester);
+
+      final fps = find.text('120 FPS');
+      expect(tester.getCenter(fps).dy, tester.getCenter(find.text('RTT 1.7 ms')).dy);
+      expect(tester.getCenter(fps).dy, tester.getCenter(find.text('12.5 Mbps')).dy);
+      controller.streamDiagnostics.value = _FullscreenDesktop.sample(fps: null);
+      await tester.pump();
+      expect(fps, findsNothing);
+      expect(find.text('— FPS'), findsOneWidget);
+    });
+
+    testWidgets('Hiding statistics keeps full-screen session errors visible', (tester) async {
+      final controller = _FullscreenDesktop();
+      addTearDown(controller.dispose);
+      controller.setStatisticsMode(StreamStatisticsMode.hidden);
+      await controller.showSession(tester, status: const DesktopStatus(DesktopEvent.fullscreenFailed));
+      expect(find.text(lookupAppLocalizations(const Locale('en')).fullscreenFailed), findsOneWidget);
+    });
+
+    testWidgets('Windowed statistics change immediately in the session and stay provisional in settings', (tester) async {
+      final controller = _FullscreenDesktop(isFullscreen: false);
+      addTearDown(controller.dispose);
+      controller.streamDiagnostics.value = _FullscreenDesktop.sample(roundTripMs: 4.2);
+      await controller.showSession(tester, locale: const Locale('ru'), status: const DesktopStatus(DesktopEvent.temporaryTrust));
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftRight);
+      await tester.pumpAndSettle();
+      expect(find.text('RTT 4,2 мс'), findsOneWidget);
+      expect(find.text('12,5 Мбит/с'), findsOneWidget);
+      expect(find.textContaining('Защищённое хранилище'), findsOneWidget);
+
+      final strings = lookupAppLocalizations(const Locale('ru'));
+      await tester.tap(find.byTooltip(strings.streamSettings));
+      await tester.pumpAndSettle();
+      final selector = find.byType(SegmentedButton<StreamStatisticsMode>);
+      expect(tester.widget<SegmentedButton<StreamStatisticsMode>>(selector).selected, {StreamStatisticsMode.compact});
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SegmentedButton<StreamStatisticsMode>>(selector).selected, {StreamStatisticsMode.hidden});
+      await tester.tap(find.text(strings.cancel));
+      await tester.pumpAndSettle();
+      expect(controller.statisticsMode, StreamStatisticsMode.compact);
+    });
+
     testWidgets('Shows measurements and changes quality from stream settings', (tester) async {
       final controller = _FullscreenDesktop(isFullscreen: false);
       addTearDown(controller.dispose);
       controller.streamDiagnostics.value = _FullscreenDesktop.sample(roundTripMs: 4.2);
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('en'),
-          supportedLocales: AppLocalizations.supportedLocales,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          home: Scaffold(
-            body: ListenableBuilder(
-              listenable: controller,
-              builder: (_, _) =>
-                  RemoteDesktopView(controller: controller, status: null, onDisconnect: () {}, onFullscreen: () {}, onStopHosting: null),
-            ),
-          ),
-        ),
-      );
+      await controller.showSession(tester);
 
       final measurements = find.text('3840 × 2160 · 57 FPS · 12.5 Mbps · H.264');
       expect(measurements, findsOneWidget);
@@ -251,14 +347,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('1440p').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Show stream statistics'));
+      expect(find.text('Shift'), findsOneWidget);
+      expect(find.text('F8'), findsOneWidget);
+      await tester.tap(find.text('Hidden'));
       await tester.tap(find.text('Reduce quality when unfocused'));
       await tester.tap(find.text('Sync clipboard'));
       await tester.tap(find.text('Apply'));
       await tester.pumpAndSettle();
 
       expect(controller.requestedStreamProfile, (width: 2560, height: 1440, fps: 60));
-      expect(controller.showStreamDiagnostics, isFalse);
+      expect(controller.statisticsMode, StreamStatisticsMode.hidden);
       expect(controller.reduceQualityWhenUnfocused, isFalse);
       expect(controller.clipboardSyncEnabled, isFalse);
       expect(find.text('Stream settings'), findsNothing);

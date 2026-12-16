@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import '../desktop/desktop_controller.dart';
 import '../l10n/strings.dart';
+import 'session_shortcut.dart';
 
 /// Maps local input to the visible remote image.
 class RemoteInputSurface extends StatefulWidget {
@@ -49,6 +50,7 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (_controller.isFullscreen) _focus.requestFocus();
   }
 
   @override
@@ -93,29 +95,36 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
       if (!hasFocus) _releaseInput();
     },
     onKeyEvent: _handleKey,
-    child: Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: (event) {
-        if (!_acceptsInput) return;
-        _suppressedButtons = 0;
-        _focus.requestFocus();
-        _handlePointer(event, size);
+    child: TapRegion(
+      onTapOutside: (_) {
+        if (_focus.hasFocus) Focus.of(context).requestFocus();
       },
-      onPointerHover: (event) => _handlePointer(event, size),
-      onPointerMove: (event) => _handlePointer(event, size),
-      onPointerUp: (event) => _handlePointer(event, size),
-      onPointerCancel: (_) => _releaseInput(),
-      onPointerSignal: (event) {
-        if (!_acceptsInput || event is! PointerScrollEvent) return;
-        _controller.scroll(event.scrollDelta.dx, event.scrollDelta.dy);
-      },
-      child: surface,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (event) {
+          if (!_acceptsInput) return;
+          _suppressedButtons = 0;
+          _focus.requestFocus();
+          _handlePointer(event, size);
+        },
+        onPointerHover: (event) => _handlePointer(event, size),
+        onPointerMove: (event) => _handlePointer(event, size),
+        onPointerUp: (event) => _handlePointer(event, size),
+        onPointerCancel: (_) => _releaseInput(),
+        onPointerSignal: (event) {
+          if (!_acceptsInput || !_focus.hasFocus || event is! PointerScrollEvent) return;
+          _controller.scroll(event.scrollDelta.dx, event.scrollDelta.dy);
+        },
+        child: surface,
+      ),
     ),
   );
 
   /// Converts local events to positions within the remote image.
   void _handlePointer(PointerEvent event, Size size) {
     if (!_acceptsInput || size.isEmpty) return;
+    // The first click and its release can arrive before Flutter updates focus.
+    if (!_focus.hasFocus && event is! PointerDownEvent && _pressedButtons == 0) return;
     if (!(Offset.zero & size).contains(event.localPosition)) {
       _suppressedButtons = event.buttons;
       _updateButtons(0, _lastPosition);
@@ -141,21 +150,10 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
     _pressedButtons = next & (kPrimaryMouseButton | kSecondaryMouseButton | kMiddleMouseButton);
   }
 
-  /// Handles local escape shortcuts and forwards physical keys.
+  /// Leaves local shortcuts to the session controls.
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (!_acceptsInput || _controller.isFullscreen && event.logicalKey == LogicalKeyboardKey.escape) {
+    if (!_acceptsInput || SessionShortcut.match(event, fullscreen: _controller.isFullscreen) != null) {
       return KeyEventResult.ignored;
-    }
-
-    final keyboard = HardwareKeyboard.instance;
-    if (event is KeyDownEvent &&
-        !event.synthesized &&
-        event.logicalKey == LogicalKeyboardKey.f12 &&
-        keyboard.isControlPressed &&
-        keyboard.isShiftPressed) {
-      _releaseInput();
-      _focus.unfocus();
-      return KeyEventResult.handled;
     }
 
     final usage = event.physicalKey.usbHidUsage;

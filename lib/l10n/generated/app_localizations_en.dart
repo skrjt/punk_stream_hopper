@@ -195,7 +195,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get useInvitation => 'Connect by invitation';
 
   @override
-  String get keyboardHint => 'Click the video to send keyboard input. Press Ctrl+Shift+F12 to return control to the app.';
+  String get keyboardHint =>
+      'Click the remote desktop to control it. Click outside it to stop. Exit full screen with Shift+Esc or the top toolbar.';
 
   @override
   String get remoteDesktop => 'Remote desktop';
@@ -401,7 +402,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get reduceQuality => 'Reduce quality when unfocused';
 
   @override
-  String get showStatistics => 'Show stream statistics';
+  String get statisticsFull => 'Full';
+
+  @override
+  String get statisticsCompact => 'Compact';
+
+  @override
+  String get statisticsHidden => 'Hidden';
+
+  @override
+  String compactRtt(String value) {
+    return 'RTT $value ms';
+  }
+
+  @override
+  String get temporaryTrustShort => 'Trust lasts until you quit PSH';
 
   @override
   String get applying => 'Applying…';

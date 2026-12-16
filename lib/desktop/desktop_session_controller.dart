@@ -58,7 +58,7 @@ final class DesktopSessionController extends DesktopController {
   bool _isFullscreen = false;
 
   /// User preference for the statistics overlay.
-  bool _showStreamDiagnostics = true;
+  StreamStatisticsMode _statisticsMode = StreamStatisticsMode.full;
 
   /// Clipboard preference retained across connections.
   bool _clipboardSyncEnabled = true;
@@ -122,7 +122,7 @@ final class DesktopSessionController extends DesktopController {
   ValueListenable<StreamDiagnostics?>? get streamDiagnostics => _viewer?.streamDiagnostics;
 
   @override
-  bool get showStreamDiagnostics => _showStreamDiagnostics;
+  StreamStatisticsMode get statisticsMode => _statisticsMode;
 
   @override
   bool get reduceQualityWhenUnfocused => _reduceQualityWhenUnfocused;
@@ -157,8 +157,9 @@ final class DesktopSessionController extends DesktopController {
   }
 
   @override
-  void setShowStreamDiagnostics(bool visible) {
-    _showStreamDiagnostics = visible;
+  void setStatisticsMode(StreamStatisticsMode mode) {
+    if (_statisticsMode == mode) return;
+    _statisticsMode = mode;
     _notify();
   }
 

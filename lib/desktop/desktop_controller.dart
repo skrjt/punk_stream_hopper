@@ -5,6 +5,21 @@ import 'package:stream_core/stream_core.dart';
 /// Physical dimensions and refresh rate of the viewer window's display.
 typedef ViewerMonitor = ({int width, int height, int refreshRate});
 
+/// Detail level of the statistics overlay.
+enum StreamStatisticsMode {
+  /// All available measurements and their interpretation.
+  full,
+
+  /// Quality, round-trip time, frame rate and bitrate on one line.
+  compact,
+
+  /// No overlay.
+  hidden;
+
+  /// Cycles in the same order as the settings selector.
+  StreamStatisticsMode get next => values[(index + 1) % values.length];
+}
+
 /// Session events that can be presented in the selected language.
 enum DesktopEvent {
   /// Trust cannot be saved beyond this process.
@@ -90,8 +105,8 @@ abstract class DesktopController extends ChangeNotifier {
   /// Observable network and video measurements when supported.
   ValueListenable<StreamDiagnostics?>? get streamDiagnostics => null;
 
-  /// Visibility of the statistics overlay.
-  bool get showStreamDiagnostics => true;
+  /// Detail level of the statistics overlay.
+  StreamStatisticsMode get statisticsMode => StreamStatisticsMode.full;
 
   /// Whether losing focus should lower encoding requirements.
   bool get reduceQualityWhenUnfocused => false;
@@ -128,8 +143,8 @@ abstract class DesktopController extends ChangeNotifier {
   /// Resolves the current incoming request at most once.
   void decidePairing(bool approved) {}
 
-  /// Changes statistics visibility for the current workspace.
-  void setShowStreamDiagnostics(bool visible) {}
+  /// Changes statistics detail for the current workspace.
+  void setStatisticsMode(StreamStatisticsMode mode) {}
 
   /// Updates the background policy for current and future sessions.
   void setReduceQualityWhenUnfocused(bool enabled) {}

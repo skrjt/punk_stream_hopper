@@ -74,7 +74,7 @@
   "lanOnlyHint": "Exclude VPN addresses when selecting a WebRTC route.",
   "backToRequest": "Back to access request",
   "useInvitation": "Connect by invitation",
-  "keyboardHint": "Click the video to send keyboard input. Press Ctrl+Shift+F12 to return control to the app.",
+  "keyboardHint": "Click the remote desktop to control it. Click outside it to stop. Exit full screen with Shift+Esc or the top toolbar.",
   "remoteDesktop": "Remote desktop",
   "streamSettings": "Stream settings",
   "exitFullscreen": "Exit full screen",
@@ -262,7 +262,16 @@
   "pixelHeight": "Height, px",
   "syncClipboard": "Sync clipboard",
   "reduceQuality": "Reduce quality when unfocused",
-  "showStatistics": "Show stream statistics",
+  "statisticsFull": "Full",
+  "statisticsCompact": "Compact",
+  "statisticsHidden": "Hidden",
+  "compactRtt": "RTT {value} ms",
+  "@compactRtt": {
+    "placeholders": {
+      "value": { "type": "String" }
+    }
+  },
+  "temporaryTrustShort": "Trust lasts until you quit PSH",
   "applying": "Applying…",
   "apply": "Apply",
   "settingsTimeout": "The host did not respond to the quality change request.",

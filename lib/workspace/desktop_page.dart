@@ -75,7 +75,7 @@ class _DesktopPageState extends State<DesktopPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _controller,
     builder: (context, _) {
-      final status = (_commandError ?? _controller.statusMessage)?.describe(context.strings);
+      final status = _commandError ?? _controller.statusMessage;
       return Scaffold(
         body: _controller.isConnected
             ? RemoteDesktopView(
@@ -89,7 +89,7 @@ class _DesktopPageState extends State<DesktopPage> {
             : DesktopWorkspace(
                 languageMenu: widget.languageMenu,
                 controller: _controller,
-                status: status,
+                status: status?.describe(context.strings),
                 onAddDevice: () => unawaited(_openPairing()),
                 onSelectDevice: (device) => unawaited(_selectDevice(device)),
                 onConfigureDevice: (device) => unawaited(_openPairing(device: device)),

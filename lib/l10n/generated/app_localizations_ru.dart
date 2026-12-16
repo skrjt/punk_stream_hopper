@@ -195,7 +195,8 @@ class AppLocalizationsRu extends AppLocalizations {
   String get useInvitation => 'Подключиться по приглашению';
 
   @override
-  String get keyboardHint => 'Щёлкните по кадру, чтобы передать клавиатуру. Ctrl+Shift+F12 вернёт её в приложение.';
+  String get keyboardHint =>
+      'Щёлкните по изображению, чтобы управлять компьютером, или за его пределами, чтобы вернуть фокус. Выход из полного экрана — Shift+Esc или кнопка на верхней панели.';
 
   @override
   String get remoteDesktop => 'Удалённый рабочий стол';
@@ -400,7 +401,21 @@ class AppLocalizationsRu extends AppLocalizations {
   String get reduceQuality => 'Снижать качество вне фокуса';
 
   @override
-  String get showStatistics => 'Показывать статистику стрима';
+  String get statisticsFull => 'Полная';
+
+  @override
+  String get statisticsCompact => 'Краткая';
+
+  @override
+  String get statisticsHidden => 'Скрыта';
+
+  @override
+  String compactRtt(String value) {
+    return 'RTT $value мс';
+  }
+
+  @override
+  String get temporaryTrustShort => 'Доверие действует до закрытия PSH';
 
   @override
   String get applying => 'Применение…';

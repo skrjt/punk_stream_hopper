@@ -17,7 +17,7 @@ class _DesktopFake extends DesktopController {
   Future<ViewerMonitor?> Function()? readMonitor;
 
   @override
-  final String localName = 'My computer';
+  String localName = 'My computer';
 
   @override
   String? hostInvitation;
@@ -209,6 +209,19 @@ void main() {
       await tester.tap(find.text(option).last);
       await tester.pumpAndSettle();
     }
+
+    testWidgets('The local computer badge stays at the right edge on wide and narrow windows', (tester) async {
+      await showWorkspace(tester);
+      final badge = find.ancestor(of: find.byIcon(Icons.laptop_windows_outlined), matching: find.byType(DecoratedBox)).first;
+      expect(tester.getRect(badge).right, tester.getRect(find.byType(Divider).first).right);
+      expect(tester.getRect(find.byTooltip('Language')).right, lessThan(tester.getRect(badge).left));
+
+      controller.localName = 'Studio workstation with an exceptionally long name';
+      await tester.binding.setSurfaceSize(const Size(380, 700));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(badge).right, tester.getRect(find.byType(Divider).first).right);
+      expect(tester.widget<Text>(find.text(controller.localName)).overflow, TextOverflow.ellipsis);
+    });
 
     testWidgets('Changing language relabels an existing error and restores system selection', (tester) async {
       addTearDown(controller.dispose);
@@ -680,13 +693,58 @@ void main() {
       expect(find.text('Add computer'), findsOneWidget);
     });
 
-    testWidgets('Leaves full screen with Escape from the toolbar', (tester) async {
+    testWidgets('Full screen immediately forwards typing and plain Escape to the host', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
 
       await tester.tap(find.byTooltip('Full screen'));
       await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      expect(controller.fullscreen, [true]);
+      expect(controller.keys, [
+        (PhysicalKeyboardKey.keyA.usbHidUsage, true),
+        (PhysicalKeyboardKey.keyA.usbHidUsage, false),
+        (PhysicalKeyboardKey.escape.usbHidUsage, true),
+        (PhysicalKeyboardKey.escape.usbHidUsage, false),
+      ]);
+    });
+
+    testWidgets('Shift+Escape exits full screen and releases remote input', (tester) async {
+      controller.isConnected = true;
+      await showWorkspace(tester);
+      await tester.tap(find.byTooltip('Full screen'));
+      await tester.pumpAndSettle();
+      await tester.tap(surface);
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+
+      expect(controller.fullscreen, [true, false]);
+      expect(controller.releases, 1);
+      expect(controller.keys, [(PhysicalKeyboardKey.shiftLeft.usbHidUsage, true)]);
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('Shift+Escape also exits full screen with focus outside the video', (tester) async {
+      controller.isConnected = true;
+      await showWorkspace(tester);
+      await tester.tap(find.byTooltip('Full screen'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(controller.fullscreen, [true]);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftRight);
       await tester.pumpAndSettle();
 
       expect(controller.fullscreen, [true, false]);
@@ -702,9 +760,12 @@ void main() {
       await mouse.addPointer(location: content.topCenter - const Offset(0, 6));
 
       await mouse.moveTo(content.topCenter - const Offset(0, 3));
+      await mouse.moveTo(content.center);
       await tester.pump();
       expect(controller.moves, isEmpty);
 
+      await tester.tap(surface);
+      await tester.pump();
       await mouse.moveTo(content.topLeft + Offset(content.width / 4, content.height / 2));
       await tester.pump();
 
@@ -730,12 +791,15 @@ void main() {
       await mouse.removePointer();
     });
 
-    testWidgets('Only forwards scrolling over the frame', (tester) async {
+    testWidgets('Only forwards scrolling over the focused frame', (tester) async {
       controller.isConnected = true;
       controller.remoteAspectRatio = 3;
       await showWorkspace(tester);
       final content = tester.getRect(surface);
 
+      await tester.sendEventToBinding(PointerScrollEvent(position: content.center, scrollDelta: const Offset(0, 12)));
+      await tester.tap(surface);
+      await tester.pump();
       await tester.sendEventToBinding(
         PointerScrollEvent(position: content.topCenter - const Offset(0, 6), scrollDelta: const Offset(0, 16)),
       );
@@ -764,9 +828,10 @@ void main() {
       await tester.pump();
       await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
 
-      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.tap(find.text('Remote desktop'));
       await tester.pump();
       await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
 
       expect(controller.releases, 1);
       expect(controller.keys, [(PhysicalKeyboardKey.keyA.usbHidUsage, true)]);
@@ -789,7 +854,27 @@ void main() {
       await mouse.removePointer();
     });
 
-    testWidgets('Ctrl+Shift+F12 releases the keyboard', (tester) async {
+    testWidgets('Losing focus during a drag stops forwarding pointer movement', (tester) async {
+      controller.isConnected = true;
+      await showWorkspace(tester);
+      final center = tester.getCenter(surface);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: center);
+      await mouse.down(center);
+      await tester.pump();
+
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pump();
+      await mouse.moveTo(center + const Offset(10, 10));
+      await mouse.up();
+
+      expect(controller.releases, 1);
+      expect(controller.moves, isEmpty);
+      expect(controller.buttons, [(1, true, 0.5, 0.5)]);
+      await mouse.removePointer();
+    });
+
+    testWidgets('Windowed video forwards Ctrl+Shift+F12 and Shift+Escape without losing focus', (tester) async {
       controller.isConnected = true;
       await showWorkspace(tester);
       await tester.tap(surface);
@@ -798,13 +883,26 @@ void main() {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.f12);
-      await tester.pump();
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
 
-      expect(controller.releases, 1);
-      expect(controller.keys, [(PhysicalKeyboardKey.controlLeft.usbHidUsage, true), (PhysicalKeyboardKey.shiftLeft.usbHidUsage, true)]);
+      expect(controller.releases, 0);
+      expect(controller.fullscreen, isEmpty);
+      expect(controller.keys, [
+        (PhysicalKeyboardKey.controlLeft.usbHidUsage, true),
+        (PhysicalKeyboardKey.shiftLeft.usbHidUsage, true),
+        (PhysicalKeyboardKey.f12.usbHidUsage, true),
+        (PhysicalKeyboardKey.f12.usbHidUsage, false),
+        (PhysicalKeyboardKey.controlLeft.usbHidUsage, false),
+        (PhysicalKeyboardKey.escape.usbHidUsage, true),
+        (PhysicalKeyboardKey.escape.usbHidUsage, false),
+        (PhysicalKeyboardKey.shiftLeft.usbHidUsage, false),
+        (PhysicalKeyboardKey.keyA.usbHidUsage, true),
+        (PhysicalKeyboardKey.keyA.usbHidUsage, false),
+      ]);
     });
 
     testWidgets('Window deactivation releases keys and blocks further input', (tester) async {

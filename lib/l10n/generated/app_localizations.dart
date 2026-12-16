@@ -452,7 +452,7 @@ abstract class AppLocalizations {
   /// No description provided for @keyboardHint.
   ///
   /// In en, this message translates to:
-  /// **'Click the video to send keyboard input. Press Ctrl+Shift+F12 to return control to the app.'**
+  /// **'Click the remote desktop to control it. Click outside it to stop. Exit full screen with Shift+Esc or the top toolbar.'**
   String get keyboardHint;
 
   /// No description provided for @remoteDesktop.
@@ -791,11 +791,35 @@ abstract class AppLocalizations {
   /// **'Reduce quality when unfocused'**
   String get reduceQuality;
 
-  /// No description provided for @showStatistics.
+  /// No description provided for @statisticsFull.
   ///
   /// In en, this message translates to:
-  /// **'Show stream statistics'**
-  String get showStatistics;
+  /// **'Full'**
+  String get statisticsFull;
+
+  /// No description provided for @statisticsCompact.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact'**
+  String get statisticsCompact;
+
+  /// No description provided for @statisticsHidden.
+  ///
+  /// In en, this message translates to:
+  /// **'Hidden'**
+  String get statisticsHidden;
+
+  /// No description provided for @compactRtt.
+  ///
+  /// In en, this message translates to:
+  /// **'RTT {value} ms'**
+  String compactRtt(String value);
+
+  /// No description provided for @temporaryTrustShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Trust lasts until you quit PSH'**
+  String get temporaryTrustShort;
 
   /// No description provided for @applying.
   ///
