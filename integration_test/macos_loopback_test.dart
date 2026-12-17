@@ -15,7 +15,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   group('$MacOsRemoteDesktopPlatform', () {
     testWidgets(
-      'Background hosting reuses the signed-in desktop across two connections',
+      'Background hosting reconnects with a virtual primary',
       (tester) async {
         await tester.runAsync(() async {
           final platform = MacOsRemoteDesktopPlatform(controls: const MacOsDesktopControls(), discovery: null);
@@ -69,7 +69,6 @@ void main() {
             final client = await platform.connect(
               loopback,
               onClosed: () {},
-              displayMode: StreamDisplayMode.virtualPrimary,
               desktopSize: desktop,
               profile: (width: 1280, height: 720, fps: 30),
             );
@@ -93,7 +92,7 @@ void main() {
     );
 
     testWidgets(
-      'macOS shares the current primary display',
+      'macOS creates an unmirrored virtual primary for a default connection',
       (tester) async {
         final platform = MacOsRemoteDesktopPlatform(controls: const MacOsDesktopControls(), discovery: null);
         final mainDisplay = DynamicLibrary.open('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
@@ -103,21 +102,21 @@ void main() {
         await tester.runAsync(() async {
           final display = mainDisplay();
           try {
-            final source = await platform.pinInputTarget((width: 1920, height: 1080), StreamDisplayMode.existing, refreshRate: 60);
-            expect(source.sourceId, '$display');
-            await platform.clearInputTarget();
-
             host = await platform.startHosting((width: 1920, height: 1080, fps: 30));
             final invite = host!.invitation;
             final loopback = PairingInvitation.parse(invite.code.replaceFirst(invite.endpoint.host, '127.0.0.1'));
-            client = await platform.connect(loopback, onClosed: () {}, displayMode: StreamDisplayMode.existing);
+            client = await platform.connect(loopback, onClosed: () {});
             expect(client!.aspectRatioChanges.value, greaterThan(0));
-            expect(mainDisplay(), display);
+            expect(mainDisplay(), isNot(display));
           } finally {
             await client?.close();
             await host?.close();
             await platform.close();
           }
+          for (var i = 0; i < 50 && mainDisplay() != display; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          expect(mainDisplay(), display);
         });
       },
       skip: !Platform.isMacOS,

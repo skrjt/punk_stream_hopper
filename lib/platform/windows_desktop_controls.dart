@@ -1,4 +1,7 @@
 import 'package:flutter/services.dart';
+import 'package:stream_core/stream_core.dart';
+
+import 'desktop_key_map.dart';
 
 /// Windows input, window management and account-scoped storage protection.
 class WindowsDesktopControls {
@@ -6,6 +9,14 @@ class WindowsDesktopControls {
 
   /// Channel for Windows desktop commands.
   static const _channel = MethodChannel('punk_stream_hopper/windows');
+
+  /// Subscribing routes the two Windows keys away from local shell shortcuts.
+  Stream<KeyboardInput> get systemKeys =>
+      const EventChannel('punk_stream_hopper/windows/system_keys').receiveBroadcastStream().map((event) {
+        final [bool right, bool pressed] = event as List;
+        final key = right ? PhysicalKeyboardKey.metaRight : PhysicalKeyboardKey.metaLeft;
+        return KeyboardInput(key.usbHidUsage, pressed: pressed);
+      });
 
   /// Moves the pointer in normalized screen coordinates from 0 to 1.
   Future<void> move(double x, double y) => _channel.invokeMethod<void>('move', {'x': x, 'y': y});
@@ -18,7 +29,7 @@ class WindowsDesktopControls {
   Future<void> scroll(double dx, double dy) => _channel.invokeMethod<void>('scroll', {'dx': dx, 'dy': dy});
 
   /// Changes the state of a physical key identified by its USB HID usage.
-  Future<void> key(int usbHidUsage, bool pressed) => _channel.invokeMethod<void>('key', {'usbHidUsage': usbHidUsage, 'pressed': pressed});
+  Future<void> key(int usage, bool pressed) => DesktopKeyMap.windows.send(_channel, usage, pressed);
 
   /// Releases all keys and buttons held by this adapter.
   Future<void> releaseAll() => _channel.invokeMethod<void>('releaseAll');

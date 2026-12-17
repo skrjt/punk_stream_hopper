@@ -236,7 +236,7 @@ abstract class AppLocalizations {
   /// No description provided for @backgroundHint.
   ///
   /// In en, this message translates to:
-  /// **'Keep the Mac awake and wake its main display on connection. The screen can still lock.'**
+  /// **'Keep the Mac awake and create a virtual desktop on connection. The screen can still lock.'**
   String get backgroundHint;
 
   /// No description provided for @backgroundActive.
@@ -254,7 +254,7 @@ abstract class AppLocalizations {
   /// No description provided for @backgroundDisplay.
   ///
   /// In en, this message translates to:
-  /// **'macOS could not share the main screen. Check Screen Recording and Remote Desktop permissions on the Mac.'**
+  /// **'macOS could not prepare the virtual display. Check permissions on the Mac or try a lower resolution or refresh rate.'**
   String get backgroundDisplay;
 
   /// No description provided for @stopHosting.
@@ -365,30 +365,6 @@ abstract class AppLocalizations {
   /// **'Auto'**
   String get automatic;
 
-  /// No description provided for @primaryDisplay.
-  ///
-  /// In en, this message translates to:
-  /// **'Primary display'**
-  String get primaryDisplay;
-
-  /// No description provided for @virtualPrimary.
-  ///
-  /// In en, this message translates to:
-  /// **'Virtual primary without mirroring'**
-  String get virtualPrimary;
-
-  /// No description provided for @virtualExtended.
-  ///
-  /// In en, this message translates to:
-  /// **'Separate virtual display'**
-  String get virtualExtended;
-
-  /// No description provided for @currentPrimary.
-  ///
-  /// In en, this message translates to:
-  /// **'Current primary display'**
-  String get currentPrimary;
-
   /// No description provided for @connectToComputer.
   ///
   /// In en, this message translates to:
@@ -478,30 +454,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter the pairing code on the other computer.'**
   String get pairOnOther;
-
-  /// No description provided for @hostDisplay.
-  ///
-  /// In en, this message translates to:
-  /// **'Host display'**
-  String get hostDisplay;
-
-  /// No description provided for @hostDisplayHint.
-  ///
-  /// In en, this message translates to:
-  /// **'The host controls the display mode.'**
-  String get hostDisplayHint;
-
-  /// No description provided for @macDisplayHint.
-  ///
-  /// In en, this message translates to:
-  /// **'The virtual display becomes the primary Mac display during the session. Connected monitors remain separate.'**
-  String get macDisplayHint;
-
-  /// No description provided for @windowsDisplayHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Windows and Linux share the primary screen. A separate virtual display is available on macOS.'**
-  String get windowsDisplayHint;
 
   /// No description provided for @lanOnly.
   ///
@@ -851,6 +803,12 @@ abstract class AppLocalizations {
   /// **'Sync clipboard'**
   String get syncClipboard;
 
+  /// No description provided for @hideLocalCursor.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide local cursor'**
+  String get hideLocalCursor;
+
   /// No description provided for @reduceQuality.
   ///
   /// In en, this message translates to:
@@ -1034,7 +992,7 @@ abstract class AppLocalizations {
   /// No description provided for @displayUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'The host does not support this display mode.'**
+  /// **'The host does not support this display request. Update the host app.'**
   String get displayUnsupported;
 
   /// No description provided for @negotiationFailed.

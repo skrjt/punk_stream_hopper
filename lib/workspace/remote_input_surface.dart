@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:stream_core/stream_core.dart';
 
 import '../desktop/desktop_controller.dart';
 import '../l10n/strings.dart';
@@ -27,6 +30,9 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
 
   /// Physical keys currently held on the host.
   final _pressedKeys = <int>{};
+
+  /// Native transitions for keys otherwise consumed by the local OS.
+  StreamSubscription<KeyboardInput>? _systemKeys;
 
   /// Last normalized position available for button releases.
   Offset _lastPosition = Offset.zero;
@@ -55,14 +61,16 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _isWindowActive = state == AppLifecycleState.resumed;
-    if (!_isWindowActive) _releaseInput();
+    final active = state == AppLifecycleState.resumed;
+    if (active == _isWindowActive) return;
+    setState(() => _isWindowActive = active);
+    _updateKeyboardFocus(_focus.hasFocus);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _releaseInput();
+    _updateKeyboardFocus(false);
     _focus.dispose();
     super.dispose();
   }
@@ -91,9 +99,7 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
   /// Aligns the interactive region with the rendered video.
   Widget _buildInputTarget(Size size, Widget surface) => Focus(
     focusNode: _focus,
-    onFocusChange: (hasFocus) {
-      if (!hasFocus) _releaseInput();
-    },
+    onFocusChange: _updateKeyboardFocus,
     onKeyEvent: _handleKey,
     child: TapRegion(
       onTapOutside: (_) {
@@ -115,7 +121,12 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
           if (!_acceptsInput || !_focus.hasFocus || event is! PointerScrollEvent) return;
           _controller.scroll(event.scrollDelta.dx, event.scrollDelta.dy);
         },
-        child: surface,
+        child: Builder(
+          builder: (context) {
+            final hide = Focus.of(context).hasFocus && _acceptsInput && _controller.hideLocalCursor;
+            return MouseRegion(cursor: hide ? SystemMouseCursors.none : MouseCursor.defer, child: surface);
+          },
+        ),
       ),
     ),
   );
@@ -150,23 +161,45 @@ class _RemoteInputSurfaceState extends State<RemoteInputSurface> with WidgetsBin
     _pressedButtons = next & (kPrimaryMouseButton | kSecondaryMouseButton | kMiddleMouseButton);
   }
 
+  /// Local system shortcuts resume as soon as the viewer loses focus.
+  void _updateKeyboardFocus(bool focused) {
+    if (!focused || !_acceptsInput) {
+      unawaited(_systemKeys?.cancel());
+      _systemKeys = null;
+      _releaseInput();
+      return;
+    }
+    _systemKeys ??= _controller.systemKeys?.listen((input) {
+      if (_acceptsInput && _focus.hasFocus) _transition(input.usage, input.pressed);
+    });
+  }
+
   /// Leaves local shortcuts to the session controls.
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (!_acceptsInput || SessionShortcut.match(event, fullscreen: _controller.isFullscreen) != null) {
+    final metaHeld =
+        _pressedKeys.contains(PhysicalKeyboardKey.metaLeft.usbHidUsage) || _pressedKeys.contains(PhysicalKeyboardKey.metaRight.usbHidUsage);
+    if (!_acceptsInput || (!metaHeld && SessionShortcut.match(event, fullscreen: _controller.isFullscreen) != null)) {
       return KeyEventResult.ignored;
     }
 
     final usage = event.physicalKey.usbHidUsage;
     // Flutter may synthesize a press during focus synchronization. Only a
     // physical press starts a remote key, but synthetic releases can clear it.
-    if (event is KeyDownEvent && !event.synthesized && _pressedKeys.add(usage)) {
-      _controller.key(usage, true);
-    } else if (event is KeyRepeatEvent && _pressedKeys.contains(usage)) {
-      _controller.key(usage, true);
-    } else if (event is KeyUpEvent && _pressedKeys.remove(usage)) {
-      _controller.key(usage, false);
+    if (event is KeyUpEvent || !event.synthesized) {
+      _transition(usage, event is! KeyUpEvent, repeat: event is KeyRepeatEvent);
     }
     return KeyEventResult.handled;
+  }
+
+  /// Both input sources share one set of held physical keys.
+  void _transition(int usage, bool pressed, {bool repeat = false}) {
+    if (!KeyboardInput.supports(usage)) return;
+    if (repeat) {
+      if (_pressedKeys.contains(usage)) _controller.key(usage, true);
+      return;
+    }
+    final changed = pressed ? _pressedKeys.add(usage) : _pressedKeys.remove(usage);
+    if (changed) _controller.key(usage, pressed);
   }
 
   /// Clears remote input when local control ends.

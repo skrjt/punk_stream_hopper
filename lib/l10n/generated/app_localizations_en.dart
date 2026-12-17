@@ -86,7 +86,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get backgroundHosting => 'Background access on this Mac';
 
   @override
-  String get backgroundHint => 'Keep the Mac awake and wake its main display on connection. The screen can still lock.';
+  String get backgroundHint => 'Keep the Mac awake and create a virtual desktop on connection. The screen can still lock.';
 
   @override
   String get backgroundActive =>
@@ -97,7 +97,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get backgroundDisplay =>
-      'macOS could not share the main screen. Check Screen Recording and Remote Desktop permissions on the Mac.';
+      'macOS could not prepare the virtual display. Check permissions on the Mac or try a lower resolution or refresh rate.';
 
   @override
   String get stopHosting => 'Stop hosting';
@@ -156,18 +156,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get automatic => 'Auto';
 
   @override
-  String get primaryDisplay => 'Primary display';
-
-  @override
-  String get virtualPrimary => 'Virtual primary without mirroring';
-
-  @override
-  String get virtualExtended => 'Separate virtual display';
-
-  @override
-  String get currentPrimary => 'Current primary display';
-
-  @override
   String get connectToComputer => 'Connect to a computer';
 
   @override
@@ -211,19 +199,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get pairOnOther => 'Enter the pairing code on the other computer.';
-
-  @override
-  String get hostDisplay => 'Host display';
-
-  @override
-  String get hostDisplayHint => 'The host controls the display mode.';
-
-  @override
-  String get macDisplayHint =>
-      'The virtual display becomes the primary Mac display during the session. Connected monitors remain separate.';
-
-  @override
-  String get windowsDisplayHint => 'Windows and Linux share the primary screen. A separate virtual display is available on macOS.';
 
   @override
   String get lanOnly => 'Local network only';
@@ -436,6 +411,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncClipboard => 'Sync clipboard';
 
   @override
+  String get hideLocalCursor => 'Hide local cursor';
+
+  @override
   String get reduceQuality => 'Reduce quality when unfocused';
 
   @override
@@ -538,7 +516,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get invitationUsed => 'This invitation has already been used. Restart hosting.';
 
   @override
-  String get displayUnsupported => 'The host does not support this display mode.';
+  String get displayUnsupported => 'The host does not support this display request. Update the host app.';
 
   @override
   String negotiationFailed(int status) {

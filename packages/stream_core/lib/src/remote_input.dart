@@ -14,7 +14,7 @@ sealed class RemoteInput {
             when const {1, 2, 4, 8, 16}.contains(button) && _coordinate(x) && _coordinate(y) =>
           PointerButton(button: button, pressed: pressed, x: x.toDouble(), y: y.toDouble()),
         [2, final num dx, final num dy] when dx.abs() <= 3000 && dy.abs() <= 3000 => ScrollInput(dx.toDouble(), dy.toDouble()),
-        [3, final int usage, final bool pressed] when usage >= 0x00070004 && usage <= 0x000700ff => KeyboardInput(usage, pressed: pressed),
+        [3, final int usage, final bool pressed] when KeyboardInput.supports(usage) => KeyboardInput(usage, pressed: pressed),
         [4] => const ReleaseInput(),
         _ => null,
       };
@@ -81,6 +81,9 @@ final class ScrollInput extends RemoteInput {
 /// Physical key transition identified by USB HID usage.
 final class KeyboardInput extends RemoteInput {
   const KeyboardInput(this.usage, {required this.pressed});
+
+  /// Keyboard page only. Other HID pages require their own protocol support.
+  static bool supports(int usage) => usage >= 0x00070004 && usage <= 0x000700ff;
 
   /// Combined usage page and key code.
   final int usage;

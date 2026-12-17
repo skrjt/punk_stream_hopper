@@ -1,7 +1,4 @@
-import 'dart:io';
-
 import 'package:stream_core/stream_core.dart';
-import 'package:stream_lan/stream_lan.dart';
 
 import '../media/desktop_media.dart';
 import '../platform/windows_desktop_controls.dart';
@@ -24,10 +21,7 @@ final class WindowsRemoteDesktopPlatform extends LanDesktopPlatform {
   final WindowsDesktopControls _controls;
 
   @override
-  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, StreamDisplayMode displayMode, {required int refreshRate}) async {
-    if (displayMode == StreamDisplayMode.extended || displayMode == StreamDisplayMode.virtualPrimary) {
-      throw const SignalException(HttpStatus.notImplemented);
-    }
+  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, {required int refreshRate}) async {
     final display = await _controls.primaryDisplay();
     await _controls.pinInputTarget(
       deviceName: display.deviceName,

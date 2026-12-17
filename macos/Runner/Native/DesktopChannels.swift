@@ -21,9 +21,6 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
     /// Requested desktop height in pixels.
     let height: Int
 
-    /// Primary and mirror arrangement.
-    let layout: VirtualDisplayLayout
-
     /// Requested refresh rate in hertz.
     let refreshRate: Int
   }
@@ -33,10 +30,6 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
 
   /// Input state associated with the selected display.
   private let input = DesktopInput()
-
-  /// Whether a matching physical mode may be used for a benchmark.
-  private let benchmarkExistingDisplay =
-    ProcessInfo.processInfo.environment["PUNK_HEVC_BENCHMARK_EXISTING_DISPLAY"] == "1"
 
   /// Current virtual display lease.
   private var virtualHost: VirtualHost?
@@ -113,7 +106,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
 
   /// Reports changes that invalidate the selected capture target.
   @objc private func screenParametersChanged(_ notification: Notification) {
-    let layoutLost = virtualHost.map { !$0.layout.matches($0.id) } ?? false
+    let layoutLost = virtualHost.map { !PunkVirtualDisplayHelper.isIndependentPrimary($0.id) } ?? false
     if input.hasTarget && (!input.targetIsCurrent || layoutLost) {
       input.clearTarget()
       if #available(macOS 13.0, *) {
@@ -151,7 +144,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let values = call.arguments as? [String: Any] ?? [:]
     switch call.method {
-    case "startBackgroundHosting", "attachBackgroundDisplay":
+    case "startBackgroundHosting":
       guard #available(macOS 13.0, *) else {
         result(hostError("system", "Screen capture requires macOS 13 or later."))
         return
@@ -160,23 +153,18 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
         result(error)
         return
       }
-      let preparing = call.method == "startBackgroundHosting"
       Task { @MainActor in
         guard let window = view?.window as? MainFlutterWindow else {
           result(hostError("display", "Host window unavailable."))
           return
         }
-        if !preparing { await wakeDisplayIfNeeded() }
-        guard let capture = await backgroundDisplay(preparing: preparing) else {
+        if CGMainDisplayID() == kCGNullDirectDisplay,
+           await configureDisplay(width: 1920, height: 1080, refreshRate: 60) == nil {
           result(hostError("background_display", "macOS did not expose a primary display."))
           return
         }
-        if preparing {
-          window.setHostActivity(true)
-          result(nil)
-        } else {
-          pin(capture, result: result)
-        }
+        window.setHostActivity(true)
+        result(nil)
       }
     case "stopBackgroundHosting":
       Task { @MainActor in
@@ -235,10 +223,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
         return
       }
       let refreshRate = values["refreshRate"] as? Int ?? 60
-      let existing = values["existing"] as? Bool ?? false
-      let mirror = values["mirror"] as? Bool ?? true
       guard let width = values["width"] as? Int, let height = values["height"] as? Int,
-        let primary = values["primary"] as? Bool,
         [60, 90, 120].contains(refreshRate),
         let pixelWidth = UInt32(exactly: width), let pixelHeight = UInt32(exactly: height),
         PunkVirtualDisplaySupportsGeometry(pixelWidth, pixelHeight)
@@ -246,31 +231,14 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
         result(hostError("display", "Invalid display settings."))
         return
       }
-      let layout: VirtualDisplayLayout = primary ? (mirror ? .mirrored : .unmirrored) : .extended
       Task { @MainActor in
         // Only a verified session offer reaches pinInputTarget. Discovery and
         // enabling hosting must never wake the display.
-        if !benchmarkExistingDisplay {
-          await wakeDisplayIfNeeded()
-        }
-        let capture = if benchmarkExistingDisplay {
-          existingDisplayForBenchmark(width: width, height: height, refreshRate: refreshRate)
-        } else if existing {
-          await configureCurrentDisplay()
-        } else {
-          await configureDisplay(width: width, height: height, layout: layout,
-                                 refreshRate: refreshRate)
-        }
-        guard let capture
-        else {
-          if existing {
-            result(hostError("display", "Primary display unavailable for capture."))
-            return
-          }
-          result(hostError(
-            "virtual_display", primary
-              ? "macOS could not make the virtual display primary."
-              : "macOS did not provide a separate virtual display."))
+        await wakeDisplayIfNeeded()
+        guard let capture = await configureDisplay(
+          width: width, height: height, refreshRate: refreshRate
+        ) else {
+          result(hostError("virtual_display", "macOS could not make the virtual display primary."))
           return
         }
         pin(capture, result: result)
@@ -287,10 +255,6 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
       input.releaseAll()
       result(nil)
     case "move", "button", "scroll", "key":
-      if benchmarkExistingDisplay {
-        result(nil)
-        return
-      }
       guard input.targetIsCurrent && CGPreflightPostEventAccess() else {
         input.clearTarget()
         result(hostError("input", "The display changed or input permission was revoked."))
@@ -369,14 +333,18 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
     }
   }
 
-  /// Selects a capture display and applies the requested layout.
+  /// Creates an independent primary display or reuses the prepared headless display.
   @available(macOS 13.0, *)
   @MainActor
   private func configureDisplay(
-    width: Int, height: Int, layout: VirtualDisplayLayout, refreshRate: Int
+    width: Int, height: Int, refreshRate: Int
   ) async -> (
     target: DisplayTarget, width: Int, height: Int
   )? {
+    if let prepared = virtualHost, prepared.width == width, prepared.height == height,
+       prepared.refreshRate == refreshRate, let target = await captureTarget(virtual: prepared) {
+      return target
+    }
     await closeHostingDisplay()
 
     let candidates: [(Int, Int)] = [4, 3, 2].flatMap { scale in
@@ -393,19 +361,19 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
       else { break }
       do {
         let process = try VirtualDisplayProcess(
-          width: pixelWidth, height: pixelHeight, layout: layout, refreshRate: refreshRate)
+          width: pixelWidth, height: pixelHeight, refreshRate: refreshRate)
         guard let id = try await process.displayID() else {
           await process.close()
           continue
         }
         let configured = VirtualHost(
-          process: process, id: id, width: pixelWidth, height: pixelHeight, layout: layout,
+          process: process, id: id, width: pixelWidth, height: pixelHeight,
           refreshRate: refreshRate)
         for _ in 0..<12 {
           if let capture = await captureTarget(virtual: configured) {
             virtualHost = configured
-            NSLog("PSH virtual display ready: id=%u %dx%d @ %d Hz layout=%@",
-              id, pixelWidth, pixelHeight, refreshRate, layout.rawValue)
+            NSLog("PSH virtual display ready: id=%u %dx%d @ %d Hz",
+              id, pixelWidth, pixelHeight, refreshRate)
             return capture
           }
           try await Task.sleep(nanoseconds: 100_000_000)
@@ -428,7 +396,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
       let content = try await SCShareableContent.current
       let id = virtual.id
       guard let screen = content.displays.first(where: { $0.displayID == id }),
-        let target = DisplayTarget(id: id), virtual.layout.matches(id)
+        let target = DisplayTarget(id: id), PunkVirtualDisplayHelper.isIndependentPrimary(id)
       else { return nil }
       let width = Int((Double(screen.width) * target.pixelScale).rounded())
       let height = Int((Double(screen.height) * target.pixelScale).rounded())
@@ -457,67 +425,6 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
     ])
   }
 
-  /// Prefer the console desktop so that macOS owns both the login prompt and
-  /// its input. A headless host may need a virtual primary before it locks.
-  @MainActor
-  @available(macOS 13.0, *)
-  private func backgroundDisplay(preparing: Bool) async -> (
-    target: DisplayTarget, width: Int, height: Int
-  )? {
-    if let current = await currentDisplay() { return current }
-    if !preparing {
-      // On wake the window server may briefly be unavailable. Never displace
-      // an existing system prompt with a new virtual screen during reconnect.
-      for _ in 0..<10 {
-        try? await Task.sleep(nanoseconds: 150_000_000)
-        if Task.isCancelled { return nil }
-        if let current = await currentDisplay() { return current }
-      }
-      // The physical monitor may have been unplugged since preparation.
-      guard CGMainDisplayID() == kCGNullDirectDisplay else { return nil }
-    }
-    return await configureDisplay(width: 1920, height: 1080, layout: .unmirrored, refreshRate: 60)
-  }
-
-  /// Selects the current primary display for capture.
-  @MainActor
-  @available(macOS 13.0, *)
-  private func configureCurrentDisplay() async -> (target: DisplayTarget, width: Int, height: Int)? {
-    await closeHostingDisplay()
-    return await currentDisplay()
-  }
-
-  @MainActor
-  @available(macOS 13.0, *)
-  private func currentDisplay() async -> (target: DisplayTarget, width: Int, height: Int)? {
-    do {
-      let content = try await SCShareableContent.current
-      let id = CGMainDisplayID()
-      guard let target = DisplayTarget(id: id), let mode = CGDisplayCopyDisplayMode(id),
-        mode.pixelWidth > 0, mode.pixelHeight > 0,
-        content.displays.contains(where: { $0.displayID == id })
-      else { return nil }
-      return (target, mode.pixelWidth, mode.pixelHeight)
-    } catch {
-      NSLog("PSH main display enumeration: %@", error.localizedDescription)
-      return nil
-    }
-  }
-
-  /// Finds an existing display matching the benchmark mode.
-  @MainActor
-  private func existingDisplayForBenchmark(width: Int, height: Int, refreshRate: Int) -> (
-    target: DisplayTarget, width: Int, height: Int
-  )? {
-    let id = CGMainDisplayID()
-    guard let mode = CGDisplayCopyDisplayMode(id),
-          mode.pixelWidth == width, mode.pixelHeight == height,
-          refreshRate == 60 || abs(mode.refreshRate - Double(refreshRate)) < 0.5,
-          let target = DisplayTarget(id: id)
-    else { return nil }
-    return (target, width, height)
-  }
-
   /// Checks host permissions and optionally requests access.
   private func permissions(prompt: Bool) -> FlutterError? {
     if !CGPreflightScreenCaptureAccess() && !(prompt && CGRequestScreenCaptureAccess()) {
@@ -528,7 +435,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
           + "and enable hosting again."
       )
     }
-    if !benchmarkExistingDisplay, !CGPreflightPostEventAccess(), !(prompt && CGRequestPostEventAccess()) {
+    if !CGPreflightPostEventAccess(), !(prompt && CGRequestPostEventAccess()) {
       return hostError(
         "accessibility_permission",
         "Allow PSH under Accessibility "
@@ -562,8 +469,10 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
         return nil
       }
     case "key":
-      if let usage = values["usage"] as? Int, let pressed = values["pressed"] as? Bool {
-        input.key(usage: usage, pressed: pressed)
+      if let code = values["code"] as? Int, (0...0x7f).contains(code),
+        let pressed = values["pressed"] as? Bool
+      {
+        input.key(code: CGKeyCode(code), pressed: pressed)
         return nil
       }
     default:

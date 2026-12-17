@@ -86,6 +86,7 @@ class _SessionLifecycle extends StatefulWidget {
           viewerDisplay: _viewerDisplay,
         ),
         fullscreen: windows.setFullscreen,
+        systemKeys: windows.systemKeys,
         readMonitor: windows.viewerDisplay,
       ),
       _ => throw UnsupportedError(Platform.operatingSystem),

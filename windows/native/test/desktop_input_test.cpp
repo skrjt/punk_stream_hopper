@@ -24,6 +24,24 @@ bool Check(bool condition, const char* message) {
   return condition;
 }
 
+bool ReleasesBothLogoKeys() {
+  events.clear();
+  psh::DesktopInput input(RecordInput);
+  input.SetKey(0xe05b, true);
+  input.SetKey(0xe05c, true);
+  input.SetKey(0xe05b, false);
+  const bool released = input.ReleaseAll();
+  constexpr DWORD flags = KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY;
+  return Check(released && events.size() == 4 &&
+                   events[0].ki.wScan == 0x5b && events[0].ki.dwFlags == flags &&
+                   events[1].ki.wScan == 0x5c && events[1].ki.dwFlags == flags &&
+                   events[2].ki.wScan == 0x5b &&
+                   events[2].ki.dwFlags == (flags | KEYEVENTF_KEYUP) &&
+                   events[3].ki.wScan == 0x5c &&
+                   events[3].ki.dwFlags == (flags | KEYEVENTF_KEYUP),
+               "Releases left and right Windows keys independently");
+}
+
 bool ReleasesOnlyHeldInput() {
   events.clear();
   psh::DesktopInput input(RecordInput);
@@ -147,6 +165,7 @@ bool ReleasesInputWhenDisplayDisappears() {
 
 int main() {
   bool passed = ReleasesOnlyHeldInput();
+  passed &= ReleasesBothLogoKeys();
   passed &= RetriesFailedRelease();
   passed &= IgnoresFailedPress();
   passed &= ScrollsDownAndRight();

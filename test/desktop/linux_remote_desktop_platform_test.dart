@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punk_stream_hopper/desktop/desktop_controller.dart';
@@ -8,7 +6,6 @@ import 'package:punk_stream_hopper/l10n/generated/app_localizations.dart';
 import 'package:punk_stream_hopper/l10n/strings.dart';
 import 'package:punk_stream_hopper/platform/linux_desktop_controls.dart';
 import 'package:stream_core/stream_core.dart';
-import 'package:stream_lan/stream_lan.dart';
 
 import '../support/web_rtc_platform.dart';
 
@@ -38,7 +35,7 @@ void main() {
 
     test('Uses the WebRTC screen identifier and native physical geometry', () async {
       webRtc.screenIds = [35];
-      final source = await linux.pinInputTarget(size, StreamDisplayMode.primary, refreshRate: 60);
+      final source = await linux.pinInputTarget(size, refreshRate: 60);
       expect(source, (sourceId: '35', width: 2560, height: 1440));
       await linux.clearInputTarget();
       expect(calls, ['checkAudioServer', 'pinInputTarget', 'clearInputTarget']);
@@ -46,20 +43,10 @@ void main() {
 
     test('Declines multiple screen sources before enabling input', () async {
       await expectLater(
-        linux.pinInputTarget(size, StreamDisplayMode.existing, refreshRate: 60),
+        linux.pinInputTarget(size, refreshRate: 60),
         throwsA(isA<PlatformException>().having((error) => error.code, 'code', 'linux_host_display')),
       );
       expect(calls, ['checkAudioServer']);
-    });
-
-    test('Rejects requests for virtual displays', () async {
-      for (final mode in [StreamDisplayMode.virtualPrimary, StreamDisplayMode.extended]) {
-        await expectLater(
-          linux.pinInputTarget(size, mode, refreshRate: 60),
-          throwsA(isA<SignalException>().having((error) => error.status, 'status', HttpStatus.notImplemented)),
-        );
-      }
-      expect(calls, isEmpty);
     });
 
     test('Checks X11 availability before accepting connections', () async {
@@ -92,7 +79,7 @@ void main() {
       });
 
       test('Rechecks the server before enumerating capture sources', () async {
-        await expectLater(linux.pinInputTarget(size, StreamDisplayMode.existing, refreshRate: 60), unavailable);
+        await expectLater(linux.pinInputTarget(size, refreshRate: 60), unavailable);
         expect(calls, ['checkAudioServer']);
         expect(webRtc.calls, isEmpty);
       });

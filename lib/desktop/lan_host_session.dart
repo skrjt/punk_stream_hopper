@@ -31,8 +31,8 @@ final class _LanHostSession implements BackgroundHostSession {
   /// Lifetime of the pinned display observation.
   StreamSubscription<void>? _targetChanges;
 
-  /// A viewer releases only the display it requested, never the standby desktop.
-  ({MediaHostSession media, Future<void> Function()? releaseDisplay})? _active;
+  /// Media bound to the current viewer display.
+  MediaHostSession? _active;
 
   /// Shared completion for concurrent shutdown requests.
   Future<void>? _closing;
@@ -105,45 +105,38 @@ final class _LanHostSession implements BackgroundHostSession {
   }
 
   /// Binds input to capture geometry and negotiates one authorized viewer.
-  Future<String> acceptOffer(String offer, StreamProfile profile, StreamDisplayMode? displayMode, StreamDesktopSize? desktopSize) =>
-      _lifecycle.synchronized(() async {
-        if (_closing != null) throw StateError('Hosting ended');
-        // Only automatic and current-screen requests can use the standby desktop.
-        final background = displayMode == null || displayMode == StreamDisplayMode.existing ? _background : null;
-        final releaseDisplay = background == null ? _releaseDisplay : null;
-        try {
-          final display = background != null
-              ? await background.attach()
-              : await _platform.pinInputTarget(
-                  desktopSize ?? (width: profile.width, height: profile.height),
-                  displayMode ?? StreamDisplayMode.primary,
-                  refreshRate: profile.fps > 60 ? profile.fps : 60,
-                );
-          final session = await DesktopMedia(screen: display).accept(
-            offer,
-            width: profile.width,
-            height: profile.height,
-            fps: profile.fps,
-            directTcpAddress: _platform.supportsDirectVideo ? InternetAddress(invitation.endpoint.host) : null,
-            onInput: _onInput,
-            onClosed: _connectionLost,
-          );
-          if (_closing != null) {
-            await session.close();
-            throw StateError('Hosting ended');
-          }
-          _active = (media: session, releaseDisplay: releaseDisplay);
-          _acceptInput = true;
-          return session.answer;
-        } catch (_) {
-          try {
-            await _platform.clearInputTarget();
-          } finally {
-            await releaseDisplay?.call();
-          }
-          rethrow;
-        }
-      });
+  Future<String> acceptOffer(String offer, StreamProfile profile, StreamDesktopSize? desktopSize) => _lifecycle.synchronized(() async {
+    if (_closing != null) throw StateError('Hosting ended');
+    try {
+      final display = await _platform.pinInputTarget(
+        desktopSize ?? (width: profile.width, height: profile.height),
+        refreshRate: profile.fps > 60 ? profile.fps : 60,
+      );
+      final session = await DesktopMedia(screen: display).accept(
+        offer,
+        width: profile.width,
+        height: profile.height,
+        fps: profile.fps,
+        directTcpAddress: _platform.supportsDirectVideo ? InternetAddress(invitation.endpoint.host) : null,
+        onInput: _onInput,
+        onClosed: _connectionLost,
+      );
+      if (_closing != null) {
+        await session.close();
+        throw StateError('Hosting ended');
+      }
+      _active = session;
+      _acceptInput = true;
+      return session.answer;
+    } catch (_) {
+      try {
+        await _platform.clearInputTarget();
+      } finally {
+        await _releaseDisplay?.call();
+      }
+      rethrow;
+    }
+  });
 
   /// Stops input immediately and schedules serialized cleanup.
   void _connectionLost() {
@@ -161,9 +154,9 @@ final class _LanHostSession implements BackgroundHostSession {
       await _inputQueue.synchronized(_platform.clearInputTarget);
     } finally {
       try {
-        await session.media.close();
+        await session.close();
       } finally {
-        await session.releaseDisplay?.call();
+        await _releaseDisplay?.call();
       }
     }
     if (_closing == null && signaling.rearm()) {

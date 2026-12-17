@@ -6,7 +6,8 @@ typedef StreamProfile = ({int width, int height, int fps});
 /// Desktop dimensions in physical pixels, independent of video resolution.
 typedef StreamDesktopSize = ({int width, int height});
 
-/// Host desktop layout requested by the viewer.
+/// Signed wire values retained for compatibility with earlier viewers.
+/// The application always requests virtualPrimary and hosts own their layout.
 enum StreamDisplayMode {
   /// Makes the virtual display primary and mirrors it to attached displays.
   primary,

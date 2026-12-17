@@ -16,12 +16,15 @@ import 'viewer_quality.dart';
 
 /// Coordinates incoming and outgoing sessions for the desktop workspace.
 final class DesktopSessionController extends DesktopController {
-  DesktopSessionController({required this._platform, required this._fullscreen, this.readMonitor}) {
+  DesktopSessionController({required this._platform, required this._fullscreen, this.readMonitor, this.systemKeys}) {
     _discovery = _platform.devices.listen(_updateDevices, onError: _discoveryFailed);
   }
 
   @override
   final Future<ViewerMonitor?> Function()? readMonitor;
+
+  @override
+  final Stream<KeyboardInput>? systemKeys;
 
   /// Access to local hosting, discovery and outgoing connections.
   final RemoteDesktopPlatform<DesktopClientSession> _platform;
@@ -67,6 +70,9 @@ final class DesktopSessionController extends DesktopController {
 
   /// Clipboard preference retained across connections.
   bool _clipboardSyncEnabled = true;
+
+  /// Most capture paths already include the host pointer in the video.
+  bool _hideLocalCursor = true;
 
   /// Whether shutdown has begun and notifications must stop.
   bool _closed = false;
@@ -150,7 +156,7 @@ final class DesktopSessionController extends DesktopController {
     final endpoint = await _resolveSavedDevice(gateway, id, address);
     return pairing.connectDiscovered(
       endpoint,
-      options: (profile: null, desktopSize: desktopSize, displayMode: null, tcpOnly: false, lanOnly: false),
+      options: (profile: null, desktopSize: desktopSize, tcpOnly: false, lanOnly: false),
       confirm: (_) async => false,
       onClosed: onClosed,
     );
@@ -240,6 +246,9 @@ final class DesktopSessionController extends DesktopController {
   bool get clipboardSyncEnabled => _clipboardSyncEnabled;
 
   @override
+  bool get hideLocalCursor => _hideLocalCursor;
+
+  @override
   void decidePairing(bool approved) {
     final decision = _pairing?.decision;
     if (decision != null && !decision.isCompleted) {
@@ -259,6 +268,13 @@ final class DesktopSessionController extends DesktopController {
     if (_clipboardSyncEnabled == enabled) return;
     _clipboardSyncEnabled = enabled;
     _viewer?.setClipboardSyncEnabled(enabled);
+    _notify();
+  }
+
+  @override
+  void setHideLocalCursor(bool enabled) {
+    if (_hideLocalCursor == enabled) return;
+    _hideLocalCursor = enabled;
     _notify();
   }
 
@@ -327,7 +343,6 @@ final class DesktopSessionController extends DesktopController {
     String invitation, {
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
     Future<bool> Function(String code)? confirm,
@@ -337,7 +352,7 @@ final class DesktopSessionController extends DesktopController {
     if (platform != null) {
       return platform.connectInvited(
         parsed,
-        options: (profile: profile, desktopSize: desktopSize, displayMode: displayMode, tcpOnly: tcpOnly, lanOnly: lanOnly),
+        options: (profile: profile, desktopSize: desktopSize, tcpOnly: tcpOnly, lanOnly: lanOnly),
         confirm: confirm,
         onClosed: onClosed,
       );
@@ -356,7 +371,6 @@ final class DesktopSessionController extends DesktopController {
     String address, {
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
@@ -369,7 +383,7 @@ final class DesktopSessionController extends DesktopController {
     final id = gateway?.pairedDeviceId(address);
     Future<DesktopClientSession> open(String endpoint) => platform.connectDiscovered(
       endpoint,
-      options: (profile: profile, desktopSize: desktopSize, displayMode: displayMode, tcpOnly: tcpOnly, lanOnly: lanOnly),
+      options: (profile: profile, desktopSize: desktopSize, tcpOnly: tcpOnly, lanOnly: lanOnly),
       confirm: confirm,
       onClosed: onClosed,
     );

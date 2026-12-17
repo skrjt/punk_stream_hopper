@@ -43,18 +43,16 @@ Open PSH on both computers and keep the host unlocked for pairing.
 | --- | --- |
 | ![Travel Laptop displays an example pairing code and the Confirm button](docs/screenshots/pairing-code.png) | ![Studio Mac shows the request from Travel Laptop with the matching code and Allow button](docs/screenshots/approve.png) |
 
-**Next time**, click the trusted computer to reconnect while it accepts connections. Use the gear beside its name to change display or video settings before connecting. To stop accepting connections, turn off hosting on the host.
+**Next time**, click the trusted computer to reconnect while it accepts connections. Use the gear beside its name to change desktop resolution or video settings before connecting. To stop accepting connections, turn off hosting on the host.
 
 ### Leave a signed-in Mac available
 
 1. Sign in locally, start hosting and [pair your viewer](#connect-two-computers). Check [Mac permissions](#mac-permissions) before leaving the Mac unattended.
 2. Select **Background access on this Mac** below the hosting switch. PSH keeps the system awake during idle time. The display can sleep and macOS can lock normally. Closing the window hides PSH. Click its Dock icon to return.
-3. Lock the Mac and select it on the paired viewer. PSH wakes the display and asks macOS for the current main screen. If you see the macOS lock screen and it accepts remote input, enter your password there. PSH has no separate password form. If the screen is blank or input is blocked, check permissions locally. Test with the monitor unplugged before relying on remote access.
+3. Lock the Mac and select it on the paired viewer. PSH wakes the Mac and requests a virtual primary display. If you see the macOS lock screen and it accepts remote input, enter your password there. PSH has no separate password form. If the screen is blank or input is blocked, check permissions locally. Test with the monitor unplugged before relying on remote access.
 4. Disconnect the viewer to leave hosting available. **Stop hosting** or quit PSH to end access. After logout or restart, sign in locally and enable hosting again.
 
-With background access enabled, **Auto** and **Current primary display** use the Mac’s current desktop. If there is no usable display during setup, PSH tries to create a virtual primary starting at 1920 × 1080.
-
-To work independently of a rotated Mac monitor, select **Virtual primary without mirroring** and set **Desktop resolution** to **Match this monitor**. PSH requests the size of the monitor containing the viewer window when you connect and releases the virtual display when you disconnect.
+If the Mac has no main display during setup, PSH prepares a 1920 × 1080 virtual primary at 60 Hz. A connection can reuse that display or request a different size and refresh rate. PSH releases the virtual display on disconnect.
 
 > **Use only a trusted network.** Both modes prefer unencrypted `TCP-DIRECT` video when supported, even on the lock screen. Otherwise video uses encrypted WebRTC. Keyboard and pointer events always use WebRTC.
 
@@ -85,12 +83,33 @@ Click the remote desktop to focus it. While it has focus, your typing, mouse mov
 | Show the full-screen toolbar | Move the pointer over the arrow at the top center of the screen. |
 | Leave full screen | Click **Exit full screen** on that toolbar or press **Shift+Esc**. The session stays connected. |
 | Cycle stream statistics | Press **Shift+F8** in either window mode. If F8 controls media playback, hold **Fn** as well. |
-| Copy and paste text | Use your usual shortcuts on either computer. PSH syncs plain text up to 60 KiB per update. |
+| Copy and paste text | Use the host’s shortcuts. PSH syncs plain text up to 60 KiB per update. |
 | Disconnect | Click **End session** on the toolbar. |
+
+### Keyboard shortcuts across systems
+
+PSH sends physical keys. The host chooses the keyboard layout and interprets each shortcut. For example, on a Windows keyboard controlling a Mac, press **Win+C** to copy, **Win+V** to paste or **Win+Space** for Spotlight. **Ctrl+C** remains available to interrupt a command in Terminal.
+
+| Windows | macOS | Linux |
+| --- | --- | --- |
+| Win | Command ⌘ | Super |
+| Alt | Option ⌥ | Alt |
+| Ctrl | Control ⌃ | Ctrl |
+| Shift | Shift ⇧ | Shift |
+| Backspace | Delete ⌫ | Backspace |
+| Delete | Forward Delete ⌦ | Delete |
+| Enter | Return | Enter |
+| Insert | Help | Insert |
+| Num Lock | Keypad Clear | Num Lock |
+| Print Screen, Scroll Lock, Pause | F13, F14, F15 | Print Screen, Scroll Lock, Pause |
+
+Both sides of each modifier work independently. On a Windows viewer, PSH temporarily captures the Windows keys while the remote image has focus. Click outside the image or switch windows to use local Windows shortcuts again. Other shortcuts reserved by the viewer OS, such as **Command+Tab** on a Mac, may stay local. Firmware keys such as **Fn** may never reach the app.
 
 ### Stream settings
 
 Click the gear on the session toolbar, change the settings and click **Apply**.
+
+**Hide local cursor** is on by default. In both window modes, the local pointer disappears over the focused remote image and returns over the toolbar or when you leave the image. Turn this off if the host video omits the pointer, which can happen with a hardware cursor on Windows.
 
 <img src="docs/screenshots/stream-settings.png" width="448" alt="Stream settings with the Full, Compact and Hidden statistics selector and Shift+F8 shortcut">
 
@@ -168,12 +187,7 @@ The desktop size and scale determine window layout and text size. Video resoluti
 
 By default, the requested desktop matches the physical pixel dimensions of the monitor displaying the viewer window at connection time. Pick a preset or enter a custom size, including ultrawide formats such as 5120 × 1440, within a budget of 8,294,400 pixels. Video preserves the aspect ratio and defaults to the desktop resolution at 60 FPS.
 
-| Mac display mode | Behavior |
-| --- | --- |
-| Primary display | The virtual display becomes primary. Attached monitors mirror it until the session ends and macOS restores the original arrangement. |
-| Virtual primary without mirroring | The virtual display becomes primary. Attached monitors keep separate desktops. |
-| Separate virtual display | The viewer gets an additional desktop, for example 5120 × 1440 or 3840 × 2160. |
-| Current primary display | The viewer sees the host's existing primary display in its current mode. |
+Every Mac session uses a virtual primary display without mirroring, including quick connections and background access. Attached monitors keep separate desktops. When the session ends, macOS restores the previous arrangement. Windows and Linux hosts share their existing primary screen.
 
 Select **90 FPS** or **120 FPS** when connecting to request native HEVC. You can also match the viewer monitor refresh rate. Both computers must support the codec. If the capability check fails, PSH uses standard WebRTC at up to 60 FPS. Native HEVC keeps the selected profile until reconnection. Check the negotiated codec and actual FPS in the statistics overlay. A 120 FPS target requires a fast source, encoder, network and decoder. A 120 Hz or faster viewer display is needed to see every frame.
 
@@ -182,9 +196,9 @@ Standard WebRTC lets you change the video size and frame rate during a session. 
 <details>
 <summary>High refresh rates, ultrawide desktops and reading stream statistics</summary>
 
-On a PSH virtual Mac display running at 90 or 120 Hz, a faint 2 × 2 point animation in the lower-left corner keeps capture active during pauses. This reduces the delay when motion resumes. The animation ignores clicks and ends with capture. Continuous streaming uses more bandwidth and power on idle desktops. The encoder allows up to 60 Mbps on wide desktops and spaces periodic keyframes up to six seconds apart. A decoder can still request immediate recovery.
+For a 90 or 120 FPS HEVC stream, PSH requests that refresh rate on the Mac virtual display and verifies the active mode before capture. ScreenCaptureKit supplies frames as the desktop changes. On a static desktop the measured FPS can drop to zero. To check the maximum rate, use moving content that updates at the target rate.
 
-For a 5120 × 1440 Mac desktop on a smaller Linux monitor, choose **Virtual primary without mirroring**, set **Desktop resolution** to **5120 × 1440**, select the desktop size for video and choose **120 FPS**. Check both dimensions in the overlay. On Wayland, the viewer decodes the full stream and scales the YUV image to the visible area before color conversion. The Linux decoder can accept one following frame while GTK is displaying the previous one. At high refresh rates on Wayland, GTK can keep one extra decoded frame for jitter. It skips that frame if it is older than 11.1 ms at 120 FPS. The FPS counter measures frames ready for display. A compositor can still skip a refresh.
+For a 5120 × 1440 Mac desktop on a smaller Linux monitor, set **Desktop resolution** to **5120 × 1440**, select the desktop size for video and choose **120 FPS**. Check both dimensions in the overlay. On Wayland, the viewer decodes the full stream and scales the YUV image to the visible area before color conversion. The Linux decoder can accept one following frame while GTK is displaying the previous one. At high refresh rates on Wayland, GTK can keep one extra decoded frame for jitter. It skips that frame if it is older than 11.1 ms at 120 FPS. The FPS counter measures frames ready for display. A compositor can still skip a refresh.
 
 The overlay shows the host desktop size, requested video size, received frame size, negotiated codec and actual frame rate. WebRTC statistics include jitter and packet loss.
 
@@ -200,11 +214,11 @@ For standard WebRTC video, **Receiver processing** shows the average time from t
 
 ### Headless Mac mini
 
-Try a software virtual display first. Creating one relies on a private macOS API, so check compatibility on the target Mac and OS version. ScreenCaptureKit captures the resulting display. A physical monitor provides its advertised display modes. An HDMI dummy plug can serve as a fallback on a headless Mac. Available 4K modes and refresh rates depend on the Mac, port and plug.
+The software virtual display relies on a private macOS API. Check compatibility on the target Mac and OS version. If macOS cannot provide the requested refresh rate, try lowering it in the connection settings. PSH stops the connection if the virtual primary is unavailable.
 
 See [Chromium's virtual display notes](https://chromium.googlesource.com/chromium/src/+/main/docs/ui/display/multiscreen_testing.md), [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos) and Apple's [High Performance Screen Sharing](https://support.apple.com/guide/remote-desktop/use-high-performance-screen-sharing-apdf8e09f5a9/mac) for background.
 
-PSH requires an existing user session. On a Mac, [background access](#leave-a-signed-in-mac-available) can request the main screen after locking. PSH cannot start a login session after reboot, unlock FileVault or control the secure UAC desktop.
+PSH requires an existing user session. On a Mac, [background access](#leave-a-signed-in-mac-available) can request a virtual desktop after locking. PSH cannot start a login session after reboot, unlock FileVault or control the secure UAC desktop.
 
 ## Transport and diagnostics
 
@@ -221,7 +235,6 @@ PSH negotiates the transport automatically. The LAN-only option restricts the co
 | --- | --- |
 | `PUNK_ADAPTIVE_PLAYOUT=1` | Enables adaptive buffering on Windows and Linux. The default favors low latency. To build with this option, run `fvm flutter build windows --release --dart-define=PUNK_ADAPTIVE_PLAYOUT=true`. |
 | `--dart-define=PUNK_MACOS_VIDEO_BITRATE_FLOOR=false` | Restores the WebRTC bitrate floor at build time on macOS. By default the host requests at least 10 Mbps. Actual bitrate varies with motion and network conditions. |
-| `PUNK_HEVC_KEEP_REFRESH=0` | Disables continuous refresh on the Mac host and restores the default HEVC bitrate and keyframe interval. |
 | `PUNK_VIDEO_CODEC` | Sets the preferred WebRTC codec on Windows and Linux to `H264`, `H264-High`, `HEVC`, `VP8`, `VP9` or `AV1`. Check the overlay for the negotiated codec. |
 | `PUNK_BENCHMARK_SECONDS` | Limits native HEVC timing collection on Windows and Linux to the first specified number of seconds of each session. |
 | `PUNK_BENCHMARK_TRACE` | Sets the path to a JSONL file. PSH appends frame sizes, FPS, codec parameters, timing and bitrate. |
@@ -323,7 +336,7 @@ To test background capture on a Mac, start the following test while signed in. O
 
 ```sh
 fvm flutter test integration_test/macos_loopback_test.dart -d macos \
-  --plain-name "Background hosting reuses" --dart-define=PSH_MANUAL_LOCK_SECONDS=20
+  --plain-name "Background hosting reconnects" --dart-define=PSH_MANUAL_LOCK_SECONDS=20
 ```
 
 For the Windows or Linux decoder test, supply a low-delay HEVC Annex B file with an AUD before each frame and VPS, SPS and PPS on keyframes. The Linux test also checks overlapping submissions while the viewport changes. For a 5120 × 1440 fixture, run the following command.

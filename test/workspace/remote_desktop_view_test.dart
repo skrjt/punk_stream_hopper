@@ -4,11 +4,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:punk_stream_hopper/desktop/desktop_controller.dart';
 import 'package:punk_stream_hopper/l10n/generated/app_localizations.dart';
+import 'package:punk_stream_hopper/platform/windows_desktop_controls.dart';
 import 'package:punk_stream_hopper/workspace/remote_desktop_view.dart';
 import 'package:stream_core/stream_core.dart';
 
 class _FullscreenDesktop extends DesktopController {
-  _FullscreenDesktop({this.isFullscreen = true});
+  _FullscreenDesktop({this.isFullscreen = true, this.systemKeys});
+
+  @override
+  final Stream<KeyboardInput>? systemKeys;
+
+  int releases = 0;
 
   @override
   final bool isFullscreen;
@@ -26,6 +32,9 @@ class _FullscreenDesktop extends DesktopController {
   bool clipboardSyncEnabled = true;
 
   @override
+  bool hideLocalCursor = true;
+
+  @override
   bool backgroundQualityRequested = true;
 
   @override
@@ -38,7 +47,7 @@ class _FullscreenDesktop extends DesktopController {
   void key(int usbHidUsage, bool pressed) => keys.add((usbHidUsage, pressed));
 
   @override
-  void releaseInput() {}
+  void releaseInput() => releases++;
 
   @override
   String? get hostInvitation => null;
@@ -124,6 +133,12 @@ class _FullscreenDesktop extends DesktopController {
   }
 
   @override
+  void setHideLocalCursor(bool enabled) {
+    hideLocalCursor = enabled;
+    notifyListeners();
+  }
+
+  @override
   void dispose() {
     streamDiagnostics.dispose();
     super.dispose();
@@ -144,6 +159,118 @@ class _FullscreenDesktop extends DesktopController {
 
 void main() {
   group('$RemoteDesktopView', () {
+    testWidgets('Only the focused image hides the pointer, including after app activation', (tester) async {
+      final controller = _FullscreenDesktop(isFullscreen: false);
+      addTearDown(controller.dispose);
+      await controller.showSession(tester);
+      await tester.pumpAndSettle();
+      final center = tester.getCenter(find.byKey(const ValueKey('fullscreen-texture')));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      MouseCursor? cursor() => tester.binding.mouseTracker.debugDeviceActiveCursor(1);
+      await mouse.addPointer(location: center);
+      expect(cursor(), isNot(SystemMouseCursors.none));
+
+      await mouse.down(center);
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(cursor(), SystemMouseCursors.none);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      addTearDown(() => tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      await tester.pumpAndSettle();
+      expect(cursor(), isNot(SystemMouseCursors.none));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(cursor(), SystemMouseCursors.none);
+
+      await tester.tap(find.byTooltip('Stream settings'));
+      await tester.pumpAndSettle();
+      expect(cursor(), isNot(SystemMouseCursors.none));
+      await tester.tap(find.text('Hide local cursor'));
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      await mouse.down(center);
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(controller.hideLocalCursor, isFalse);
+      expect(cursor(), isNot(SystemMouseCursors.none));
+      await mouse.removePointer();
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('Fullscreen hides the pointer automatically but keeps margins and controls visible', (tester) async {
+      final controller = _FullscreenDesktop();
+      addTearDown(controller.dispose);
+      await controller.showSession(tester);
+      await tester.pumpAndSettle();
+      final center = tester.getCenter(find.byKey(const ValueKey('fullscreen-texture')));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      MouseCursor? cursor() => tester.binding.mouseTracker.debugDeviceActiveCursor(1);
+      await mouse.addPointer(location: center);
+      expect(cursor(), SystemMouseCursors.none);
+      await mouse.moveTo(const Offset(10, 10));
+      expect(cursor(), isNot(SystemMouseCursors.none));
+      await mouse.moveTo(tester.getCenter(find.byTooltip('Show session controls')));
+      await tester.pumpAndSettle();
+      expect(cursor(), isNot(SystemMouseCursors.none));
+      await mouse.moveTo(center);
+      await tester.pumpAndSettle();
+      expect(cursor(), SystemMouseCursors.none);
+      await mouse.removePointer();
+    });
+
+    testWidgets('Windows logo keys join Flutter chords only while controlling the remote image', (tester) async {
+      const channel = MethodChannel('punk_stream_hopper/windows/system_keys');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      final controller = _FullscreenDesktop(systemKeys: const WindowsDesktopControls().systemKeys);
+      addTearDown(controller.dispose);
+      await controller.showSession(tester);
+      await tester.pumpAndSettle();
+      expect(calls, ['listen']);
+
+      Future<void> logo({required bool right, required bool pressed}) async {
+        await messenger.handlePlatformMessage(channel.name, channel.codec.encodeSuccessEnvelope([right, pressed]), (_) {});
+        await tester.pump();
+      }
+
+      await logo(right: false, pressed: true);
+      await logo(right: false, pressed: true);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await logo(right: false, pressed: false);
+      await logo(right: true, pressed: true);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(controller.keys, [
+        (0x700e3, true),
+        (0x70006, true),
+        (0x70006, false),
+        (0x700e3, false),
+        (0x700e7, true),
+        (0x700e1, true),
+        (0x70029, true),
+        (0x70029, false),
+        (0x700e1, false),
+      ]);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      addTearDown(() => tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      await tester.pump();
+      expect(controller.releases, 1);
+      expect(calls, ['listen', 'cancel']);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await logo(right: true, pressed: false);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+      expect(controller.keys.skip(9), [(0x70007, true), (0x70007, false)]);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(calls, ['listen', 'cancel', 'listen', 'cancel']);
+    });
+
     testWidgets('Preserves image and input proportions at 32:9', (tester) async {
       const monitor = Size(1600, 450);
       await tester.binding.setSurfaceSize(monitor);

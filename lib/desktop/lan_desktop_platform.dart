@@ -84,7 +84,7 @@ abstract class LanDesktopPlatform
   bool get hasTemporaryTrust => _trust?.isPersistent == false;
 
   /// Selects the capture source and binds input to the same geometry.
-  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, StreamDisplayMode displayMode, {required int refreshRate});
+  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, {required int refreshRate});
 
   /// Dispatches a validated remote command to the native target.
   Future<void> applyInput(RemoteInput input) => switch (input) {
@@ -143,8 +143,6 @@ abstract class LanDesktopPlatform
     try {
       final interface = await LanInterfaces.preferred();
       final address = (interface?.address ?? InternetAddress.loopbackIPv4).address;
-      Future<String> accept(String offer, StreamProfile? requested, [StreamDisplayMode? mode, StreamDesktopSize? desktopSize]) =>
-          host.acceptOffer(offer, requested ?? profile, mode, desktopSize);
       host.signaling = await SignalHost.open(
         bindAddress: InternetAddress.anyIPv4,
         advertisedAddress: address,
@@ -153,9 +151,9 @@ abstract class LanDesktopPlatform
         pairing: trust == null || approve == null
             ? null
             : (deviceId: trust.deviceId, deviceName: localName, findTrusted: trust.find, saveTrusted: trust.remember, approve: approve),
-        onOffer: accept,
-        onDisplayOffer: accept,
-        onDesktopOffer: accept,
+        onOffer: (offer, requested) => host.acceptOffer(offer, requested ?? profile, null),
+        // The wire signature includes the legacy layout, but only the host selects a display.
+        onDesktopOffer: (offer, requested, _, size) => host.acceptOffer(offer, requested ?? profile, size),
       );
     } catch (_) {
       await _releaseDisplay?.call();
@@ -172,7 +170,6 @@ abstract class LanDesktopPlatform
     required void Function() onClosed,
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
   }) async {
@@ -202,7 +199,8 @@ abstract class LanDesktopPlatform
         invitation,
         session.offer,
         profile: encoding,
-        displayMode: displayMode,
+        // Explicit for older Mac hosts whose default is mirroring.
+        displayMode: StreamDisplayMode.virtualPrimary,
         desktopSize: desktop,
       );
       await session.complete(answer);
@@ -331,7 +329,6 @@ abstract class LanDesktopPlatform
     onClosed: onClosed,
     profile: options.profile,
     desktopSize: desktop,
-    displayMode: options.displayMode,
     tcpOnly: options.tcpOnly,
     lanOnly: options.lanOnly,
   );

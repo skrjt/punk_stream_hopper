@@ -42,6 +42,9 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
   /// Draft permission to share clipboard text.
   late bool _clipboardSyncEnabled = widget.controller.clipboardSyncEnabled;
 
+  /// Draft cursor preference for streams with a visible host pointer.
+  late bool _hideLocalCursor = widget.controller.hideLocalCursor;
+
   /// Draft preference for reduced background quality.
   late bool _reduceQualityWhenUnfocused = widget.controller.reduceQualityWhenUnfocused;
 
@@ -93,6 +96,12 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
               title: Text(context.strings.syncClipboard),
               value: _clipboardSyncEnabled,
               onChanged: _isApplying ? null : (enabled) => setState(() => _clipboardSyncEnabled = enabled),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(context.strings.hideLocalCursor),
+              value: _hideLocalCursor,
+              onChanged: _isApplying ? null : (enabled) => setState(() => _hideLocalCursor = enabled),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -202,6 +211,7 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
       if (!mounted) return;
       controller.setStatisticsMode(_statisticsMode);
       controller.setClipboardSyncEnabled(_clipboardSyncEnabled);
+      controller.setHideLocalCursor(_hideLocalCursor);
       controller.setReduceQualityWhenUnfocused(_reduceQualityWhenUnfocused);
       Navigator.of(context).pop();
     } catch (error) {

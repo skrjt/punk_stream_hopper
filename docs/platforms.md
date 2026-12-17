@@ -83,6 +83,14 @@ abstract interface class VirtualDisplayLease {
 - Absolute input carries normalized source coordinates and the geometry revision. The view accounts for letterboxing. The host rejects events from earlier geometry after a switch. Preserve key and button order. Pointer movements can be coalesced. Release held keys and buttons on disconnection, source change or shutdown.
 - Closing sessions and releasing displays must be idempotent. After switching devices or cancelling a connection, dispose of late results from previous operations without affecting the active session. Use actual resolution, FPS and bitrate updates for status and diagnostics.
 
+## Keyboard input
+
+The viewer sends physical USB HID keyboard usages through `KeyboardInput`. Each host selects its own [DesktopKeyMap](../lib/platform/desktop_key_map.dart). The map reverses Flutter’s native-to-physical table and handles exceptions for that host. Each native adapter receives `key` with a native `code` and a boolean `pressed`. Unknown usages are ignored. Keep new host mappings independent of the viewer OS so one table covers every source.
+
+If a viewer OS consumes a key before Flutter sees it, expose it as a `systemKeys` stream in the platform adapter. Subscribe only while the remote view has focus. Feed native and Flutter events through the same held-key tracking and release path. The Windows adapter filters only physical logo keys in the active Flutter view and excludes injected events.
+
+To check Windows → macOS on two computers, focus the image and try Win+Space and Win+C in TextEdit. Check Ctrl+C in Terminal. Switch away with Win held, release it and return. Typing C should insert a letter. Outside the image, Win should open the local Start menu.
+
 ## Platform integration
 
 | Platform | Planned roles | Implementation |

@@ -46,7 +46,7 @@ void main() {
       await controls.key(0x000700e4, true);
 
       expect(calls.single.method, 'key');
-      expect(calls.single.arguments, {'usbHidUsage': 0x000700e4, 'pressed': true});
+      expect(calls.single.arguments, {'code': 0xe01d, 'pressed': true});
     });
 
     test('Releases input after a press', () async {

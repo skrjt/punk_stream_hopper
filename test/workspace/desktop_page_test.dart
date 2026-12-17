@@ -72,7 +72,6 @@ class _DesktopFake extends DesktopController {
   final trustedAddresses = <String>{};
   final connectionProfiles = <StreamProfile?>[];
   final connectionDesktopSizes = <StreamDesktopSize?>[];
-  final connectionDisplayModes = <StreamDisplayMode?>[];
   final connectionTransports = <({bool tcpOnly, bool lanOnly})>[];
   final pairingDecisions = <bool>[];
   final viewerDecisions = <bool>[];
@@ -105,7 +104,6 @@ class _DesktopFake extends DesktopController {
     String invitation, {
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
     Future<bool> Function(String code)? confirm,
@@ -113,7 +111,6 @@ class _DesktopFake extends DesktopController {
     connections.add(invitation);
     connectionProfiles.add(profile);
     connectionDesktopSizes.add(desktopSize);
-    connectionDisplayModes.add(displayMode);
     connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (invitationNeedsConfirmation && (confirm == null || !await _confirmConnection(confirm))) {
       return;
@@ -129,7 +126,6 @@ class _DesktopFake extends DesktopController {
     String address, {
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
@@ -137,7 +133,6 @@ class _DesktopFake extends DesktopController {
     discoveredConnections.add(address);
     connectionProfiles.add(profile);
     connectionDesktopSizes.add(desktopSize);
-    connectionDisplayModes.add(displayMode);
     connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (!isTrustedDiscovered(address) && !await _confirmConnection(confirm)) {
       return;
@@ -374,7 +369,7 @@ void main() {
       controller.connectionGate = Completer<void>();
       await showWorkspace(tester);
       await openPairing(tester);
-      await selectSetting(tester, 'Host display', 'Primary display');
+      expect(find.text('Host display'), findsNothing);
       await tester.enterText(invitation, 'punk://remote-invitation');
       await tester.pump();
       final localRoute = find.text('Local network only');
@@ -385,7 +380,6 @@ void main() {
       await tester.pump();
 
       expect(controller.connections, ['punk://remote-invitation']);
-      expect(controller.connectionDisplayModes, [StreamDisplayMode.primary]);
       expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: true)]);
       expect(find.text('492108', findRichText: true), findsOneWidget);
       expect(controller.viewerDecisions, isEmpty);
@@ -503,14 +497,13 @@ void main() {
 
       expect(controller.discoveredConnections, [address]);
       expect(controller.connectionProfiles, [null]);
-      expect(controller.connectionDisplayModes, [null]);
       expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: false)]);
       expect(controller.viewerDecisions, isEmpty);
       expect(find.text('Pair with a computer'), findsNothing);
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Trusted computers accept display and TCP settings', (tester) async {
+    testWidgets('Trusted computers offer local routing without a display selector', (tester) async {
       const address = '192.168.1.4:44112';
       controller.devices = [(name: 'Other computer', address: address)];
       controller.trustedAddresses.add(address);
@@ -522,14 +515,7 @@ void main() {
       expect(find.text('Connect to a computer'), findsOneWidget);
       expect(invitation, findsNothing);
       expect(find.text('Connect by invitation'), findsNothing);
-      expect(
-        find.text(
-          'Windows and Linux share the primary screen. A separate virtual '
-          'display is available on macOS.',
-        ),
-        findsOneWidget,
-      );
-      await selectSetting(tester, 'Host display', 'Separate virtual display');
+      expect(find.text('Host display'), findsNothing);
       final localRoute = find.text('Local network only');
       await tester.ensureVisible(localRoute);
       await tester.tap(localRoute);
@@ -537,7 +523,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(controller.discoveredConnections, [address]);
-      expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
       expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: true)]);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsOneWidget);
@@ -567,13 +552,12 @@ void main() {
       await showWorkspace(tester);
       await tester.tap(find.byTooltip('Connection settings for Studio Mac'));
       await tester.pumpAndSettle();
-      await selectSetting(tester, 'Host display', 'Virtual primary without mirroring');
+      expect(find.text('Host display'), findsNothing);
       await selectSetting(tester, 'Frame rate', 'Match monitor refresh rate (60 FPS)');
       monitor = (width: 5120, height: 1440, refreshRate: 120);
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
-      expect(controller.connectionDisplayModes, [StreamDisplayMode.virtualPrimary]);
       expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
       expect(controller.connectionProfiles, [(width: 5120, height: 1440, fps: 120)]);
     });
@@ -591,14 +575,13 @@ void main() {
       await showWorkspace(tester);
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
-      await selectSetting(tester, 'Host display', 'Separate virtual display');
+      expect(find.text('Host display'), findsNothing);
       await selectSetting(tester, 'Frame rate', 'Match monitor refresh rate (120 FPS)');
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
       expect(controller.connectionProfiles, [(width: 5120, height: 1440, fps: 120)]);
-      expect(controller.connectionDisplayModes, [StreamDisplayMode.extended]);
     });
 
     testWidgets('Sends resolution and FPS with an invitation', (tester) async {

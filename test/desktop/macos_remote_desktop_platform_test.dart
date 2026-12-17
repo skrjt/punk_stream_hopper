@@ -33,6 +33,29 @@ void main() {
       messenger.setMockMethodCallHandler(targetEvents, null);
     });
 
+    test('Delivers Windows+C as Command+C and keeps Control independent', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      for (final (scan, down) in [(0xe05b, true), (0x2e, true), (0x2e, false), (0xe05b, false), (0x1d, true)]) {
+        final key = kWindowsToPhysicalKey[scan]!;
+        final wire = KeyboardInput(key.usbHidUsage, pressed: down).encode();
+        await macos.applyInput(RemoteInput.decode(wire)!);
+      }
+      await macos.applyInput(const KeyboardInput(0x700ff, pressed: true));
+      await macos.applyInput(const ReleaseInput());
+      expect(calls.map((call) => call.method), ['key', 'key', 'key', 'key', 'key', 'releaseAll']);
+      expect(calls.take(5).map((call) => call.arguments), [
+        {'code': 0x37, 'pressed': true},
+        {'code': 0x08, 'pressed': true},
+        {'code': 0x08, 'pressed': false},
+        {'code': 0x37, 'pressed': false},
+        {'code': 0x3b, 'pressed': true},
+      ]);
+    });
+
     test('Reads the selected Mac adapter without waking the display', () async {
       messenger.setMockMethodCallHandler(channel, (call) async {
         expect(call.method, 'wakeAddress');
@@ -123,7 +146,30 @@ void main() {
       ]);
     });
 
-    test('Background offers use the console only after verification and recover after a denied display', () async {
+    test('Default viewer requests an unmirrored primary without retrying as a mirrored desktop', () async {
+      WebRtcPlatform(messenger)
+        ..gathersImmediately = true
+        ..install();
+      final modes = <StreamDisplayMode?>[];
+      final host = await SignalHost.open(
+        bindAddress: InternetAddress.loopbackIPv4,
+        advertisedAddress: '127.0.0.1',
+        onOffer: (_, _) async => fail('Expected a signed display request'),
+        onDesktopOffer: (_, _, mode, _) async {
+          modes.add(mode);
+          throw const SignalException(HttpStatus.notImplemented);
+        },
+      );
+      addTearDown(host.close);
+      addTearDown(macos.close);
+      await expectLater(
+        HttpOverrides.runWithHttpOverrides(() => macos.connect(host.invitation, onClosed: () {}), _LoopbackHttpOverrides()),
+        throwsA(isA<SignalException>().having((e) => e.status, 'status', HttpStatus.notImplemented)),
+      );
+      expect(modes, [StreamDisplayMode.virtualPrimary]);
+    });
+
+    test('Background offers create a virtual display only after verification and recover after a denied display', () async {
       final webRtc = WebRtcPlatform(messenger)
         ..localType = 'answer'
         ..gathersImmediately = true
@@ -133,7 +179,7 @@ void main() {
       messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call.method);
-        if (call.method == 'attachBackgroundDisplay') {
+        if (call.method == 'pinInputTarget') {
           if (unavailable) throw PlatformException(code: 'macos_host_background_display');
           return {'sourceId': '2', 'width': 1920, 'height': 1080};
         }
@@ -156,16 +202,16 @@ void main() {
         throwsA(isA<SignalException>().having((e) => e.status, 'status', SignalException.displayUnavailable)),
       );
       expect(host.backgroundHosting, isTrue);
-      expect(calls.last, 'clearInputTarget');
+      expect(calls.last, 'releaseHostingDisplay');
       unavailable = false;
       await offer(invite);
-      expect(calls.last, 'attachBackgroundDisplay');
+      expect(calls.last, 'pinInputTarget');
       await expectLater(host.setBackgroundHosting(false), throwsA(BackgroundHostFailure.viewerConnected));
       final used = host.invitation;
       await webRtc.peerEvent({'event': 'peerConnectionState', 'state': 'disconnected'});
       await host.setBackgroundHosting(true);
       expect(host.invitation.code, isNot(used.code));
-      expect(calls.last, 'clearInputTarget');
+      expect(calls.last, 'releaseHostingDisplay');
       expect(host.backgroundHosting, isTrue);
       final next = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
       await expectLater(offer(invite), throwsA(isA<SignalException>()));
@@ -180,18 +226,21 @@ void main() {
       expect(calls, [
         'prepareHosting',
         'startBackgroundHosting',
-        'attachBackgroundDisplay',
+        'pinInputTarget',
         'clearInputTarget',
-        'attachBackgroundDisplay',
+        'releaseHostingDisplay',
+        'pinInputTarget',
         'clearInputTarget',
-        'attachBackgroundDisplay',
+        'releaseHostingDisplay',
+        'pinInputTarget',
         'clearInputTarget',
+        'releaseHostingDisplay',
         'stopBackgroundHosting',
       ]);
     });
 
     for (final mode in StreamDisplayMode.values) {
-      test('Background hosting respects explicit ${mode.name} and releases only the session display', () async {
+      test('Background hosting uses a virtual primary even for a legacy ${mode.name} request', () async {
         final webRtc = WebRtcPlatform(messenger)
           ..localType = 'answer'
           ..gathersImmediately = true
@@ -200,7 +249,6 @@ void main() {
         messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
         messenger.setMockMethodCallHandler(channel, (call) async {
           calls.add(call);
-          if (call.method == 'attachBackgroundDisplay') return {'sourceId': '0', 'width': 1080, 'height': 1920};
           if (call.method == 'pinInputTarget') return {'sourceId': '2', 'width': 5120, 'height': 1440};
           return null;
         });
@@ -221,27 +269,19 @@ void main() {
           ),
           _LoopbackHttpOverrides(),
         );
-        final existing = mode == StreamDisplayMode.existing;
-        expect(calls.last.method, existing ? 'attachBackgroundDisplay' : 'pinInputTarget');
-        if (!existing) {
-          expect(calls.last.arguments, {
-            'width': 5120,
-            'height': 1440,
-            'primary': mode != StreamDisplayMode.extended,
-            if (mode == StreamDisplayMode.virtualPrimary) 'mirror': false,
-          });
-        }
+        expect(calls.last.method, 'pinInputTarget');
+        expect(calls.last.arguments, {'width': 5120, 'height': 1440, 'refreshRate': 60});
         final capture = webRtc.argumentsFor('getDisplayMedia').single as Map;
-        expect(capture['constraints']['video']['deviceId'], {'exact': existing ? '0' : '2'});
+        expect(capture['constraints']['video']['deviceId'], {'exact': '2'});
         await webRtc.peerEvent({'event': 'peerConnectionState', 'state': 'disconnected'});
         await host.setBackgroundHosting(true);
         expect(host.backgroundHosting, isTrue);
         expect(calls.map((call) => call.method), [
           'prepareHosting',
           'startBackgroundHosting',
-          existing ? 'attachBackgroundDisplay' : 'pinInputTarget',
+          'pinInputTarget',
           'clearInputTarget',
-          if (!existing) 'releaseHostingDisplay',
+          'releaseHostingDisplay',
         ]);
       });
     }
@@ -257,7 +297,8 @@ void main() {
             ..install();
           messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
           messenger.setMockMethodCallHandler(channel, (call) async {
-            if (call.method == 'pinInputTarget' || call.method == 'attachBackgroundDisplay') {
+            if (call.method == 'pinInputTarget') {
+              expect(call.arguments, {'width': 1920, 'height': 1080, 'refreshRate': 120});
               return {'sourceId': '2', 'width': 1920, 'height': 1080};
             }
             return null;
@@ -271,7 +312,10 @@ void main() {
           final invite = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
           const marker = 'a=x-punk-direct-tcp:1';
           final offer = 'v=0\r\na=x-punk-native-hevc:1\r\n${direct ? '$marker\r\n' : ''}';
-          final answer = await HttpOverrides.runWithHttpOverrides(() => SignalClient.sendOffer(invite, offer), _LoopbackHttpOverrides());
+          final answer = await HttpOverrides.runWithHttpOverrides(
+            () => SignalClient.sendOffer(invite, offer, profile: (width: 1920, height: 1080, fps: 120)),
+            _LoopbackHttpOverrides(),
+          );
           expect(answer, contains('a=x-punk-native-hevc:1'));
           expect(answer.contains(marker), direct);
         });
@@ -291,7 +335,7 @@ void main() {
           case 'prepareHosting':
             expect(call.arguments, isNull);
           case 'pinInputTarget':
-            expect(call.arguments, {'width': 3440, 'height': 1440, 'primary': false});
+            expect(call.arguments, {'width': 3440, 'height': 1440, 'refreshRate': 60});
             return {'sourceId': '2', 'width': 3440, 'height': 1440};
           case 'releaseHostingDisplay':
             expect(webRtc.argumentsFor('streamDispose'), hasLength(1));
@@ -335,7 +379,7 @@ void main() {
         calls.add(call.method);
         switch (call.method) {
           case 'pinInputTarget':
-            expect((call.arguments as Map)['primary'], isTrue);
+            expect((call.arguments as Map)['refreshRate'], 60);
             return {'sourceId': '2', 'width': 2560, 'height': 1440};
           case 'button':
             held.add('button');

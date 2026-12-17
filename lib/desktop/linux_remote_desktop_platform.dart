@@ -1,9 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:stream_core/stream_core.dart';
-import 'package:stream_lan/stream_lan.dart';
 
 import '../media/desktop_media.dart';
 import '../platform/linux_desktop_controls.dart';
@@ -29,10 +26,7 @@ final class LinuxRemoteDesktopPlatform extends LanDesktopPlatform {
   final LinuxDesktopControls _controls;
 
   @override
-  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, StreamDisplayMode displayMode, {required int refreshRate}) async {
-    if (displayMode == StreamDisplayMode.extended || displayMode == StreamDisplayMode.virtualPrimary) {
-      throw const SignalException(HttpStatus.notImplemented);
-    }
+  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, {required int refreshRate}) async {
     // The audio server may have stopped while waiting for a viewer.
     await _controls.checkAudioServer();
     await DesktopMedia.initialize();

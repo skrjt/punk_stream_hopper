@@ -13,6 +13,7 @@ add_executable(${BINARY_NAME} WIN32
   "../native/hevc_capture.cpp"
   "../native/input_mapping.cpp"
   "../native/native_hevc_decoder.cpp"
+  "../native/system_keys.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"

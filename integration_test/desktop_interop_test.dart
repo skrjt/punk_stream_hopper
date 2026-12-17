@@ -121,7 +121,6 @@ abstract final class _Interop {
         invitation,
         profile: profile,
         desktopSize: StreamGeometry.viewerDesktop(width: display.width, height: display.height),
-        displayMode: StreamDisplayMode.existing,
         onClosed: () => disconnected = true,
       );
     });

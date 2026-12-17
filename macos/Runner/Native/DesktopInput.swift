@@ -201,9 +201,8 @@ final class DesktopInput {
       wheel1: vertical, wheel2: horizontal, wheel3: 0))
   }
 
-  /// Applies a keyboard transition for a USB HID usage.
-  func key(usage: Int, pressed: Bool) {
-    guard let code = KeyMapping.macKeyCode(for: usage) else { return }
+  /// Applies a keyboard transition for a macOS virtual key.
+  func key(code: CGKeyCode, pressed: Bool) {
     let index = keys.firstIndex(of: code)
     if pressed {
       if index == nil {
@@ -232,6 +231,7 @@ final class DesktopInput {
   /// Posts a physical key transition with optional repeat status.
   private func postKey(_ code: CGKeyCode, down: Bool, repeatKey: Bool = false) {
     let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+    if KeyMapping.modifierFlag(for: code) != nil { event?.type = .flagsChanged }
     if repeatKey { event?.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
     post(event)
   }

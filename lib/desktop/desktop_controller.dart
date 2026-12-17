@@ -134,6 +134,9 @@ abstract class DesktopController extends ChangeNotifier {
   /// Whether clipboard text may be exchanged.
   bool get clipboardSyncEnabled => true;
 
+  /// Whether to hide the viewer's pointer while controlling the remote image.
+  bool get hideLocalCursor => true;
+
   /// Whether the viewer has requested a background profile.
   bool get backgroundQualityRequested => false;
 
@@ -172,6 +175,9 @@ abstract class DesktopController extends ChangeNotifier {
   /// Updates clipboard sharing for current and future sessions.
   void setClipboardSyncEnabled(bool enabled) {}
 
+  /// Changes local cursor visibility for the current workspace.
+  void setHideLocalCursor(bool enabled) {}
+
   /// Commits the selected profile after host acknowledgement.
   Future<void> updateStreamProfile(StreamProfile? profile) async {}
 
@@ -186,7 +192,6 @@ abstract class DesktopController extends ChangeNotifier {
     String invitation, {
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
     Future<bool> Function(String code)? confirm,
@@ -197,7 +202,6 @@ abstract class DesktopController extends ChangeNotifier {
     String address, {
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
@@ -220,6 +224,9 @@ abstract class DesktopController extends ChangeNotifier {
 
   /// Sends scroll deltas in logical pixels.
   void scroll(double dx, double dy);
+
+  /// Optional native keys captured only while the remote image has focus.
+  Stream<KeyboardInput>? get systemKeys => null;
 
   /// Updates a physical key identified by its USB HID usage.
   void key(int usbHidUsage, bool pressed);

@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+import 'desktop_key_map.dart';
+
 /// macOS display, permission and input controls.
 class MacOsDesktopControls {
   const MacOsDesktopControls();
@@ -37,9 +39,6 @@ class MacOsDesktopControls {
   /// Releases the session's display and power leases.
   Future<void> stopBackgroundHosting() => _channel.invokeMethod<void>('stopBackgroundHosting');
 
-  /// Rechecks the desktop only after a verified offer.
-  Future<({String sourceId, int width, int height})> attachBackgroundDisplay() => _display('attachBackgroundDisplay', null);
-
   /// Hardware address of the interface selected for hosting, when available.
   Future<String?> wakeAddress(String network) => _channel.invokeMethod<String>('wakeAddress', {'interface': network});
 
@@ -50,21 +49,13 @@ class MacOsDesktopControls {
   Future<({String sourceId, int width, int height})> pinInputTarget({
     required int width,
     required int height,
-    required bool primary,
-    bool mirror = true,
-    bool existing = false,
-    int refreshRate = 60,
-  }) => _display('pinInputTarget', {
-    'width': width,
-    'height': height,
-    'primary': primary,
-    if (!mirror) 'mirror': false,
-    if (existing) 'existing': true,
-    if (refreshRate != 60) 'refreshRate': refreshRate,
-  });
-
-  Future<({String sourceId, int width, int height})> _display(String method, Map<String, Object>? arguments) async {
-    final result = await _channel.invokeMapMethod<String, Object?>(method, arguments);
+    required int refreshRate,
+  }) async {
+    final result = await _channel.invokeMapMethod<String, Object?>('pinInputTarget', {
+      'width': width,
+      'height': height,
+      'refreshRate': refreshRate,
+    });
     if (result case {'sourceId': final String id, 'width': final int width, 'height': final int height}) {
       return (sourceId: id, width: width, height: height);
     }
@@ -88,7 +79,7 @@ class MacOsDesktopControls {
   Future<void> scroll(double dx, double dy) => _channel.invokeMethod<void>('scroll', {'dx': dx, 'dy': dy});
 
   /// Applies a keyboard transition.
-  Future<void> key(int usage, bool pressed) => _channel.invokeMethod<void>('key', {'usage': usage, 'pressed': pressed});
+  Future<void> key(int usage, bool pressed) => DesktopKeyMap.macOS.send(_channel, usage, pressed);
 
   /// Sets the presentation mode of the application window.
   Future<void> setFullscreen(bool enabled) => _channel.invokeMethod<void>('setFullscreen', {'enabled': enabled});

@@ -65,8 +65,6 @@ class _LegacyLanPeer extends _Platform implements PairingGateway {
 
   bool attemptedDirectConnection = false;
 
-  StreamDisplayMode? requestedDisplayMode;
-
   bool requestedTcpOnly = false;
 
   bool requestedLanOnly = false;
@@ -82,7 +80,6 @@ class _LegacyLanPeer extends _Platform implements PairingGateway {
     required ViewerOptions options,
   }) async {
     requestedPairing = confirm != null;
-    requestedDisplayMode = options.displayMode;
     requestedTcpOnly = options.tcpOnly;
     requestedLanOnly = options.lanOnly;
     throw const LanPairingException(HttpStatus.notFound);
@@ -94,7 +91,6 @@ class _LegacyLanPeer extends _Platform implements PairingGateway {
     required VoidCallback onClosed,
     StreamProfile? profile,
     StreamDesktopSize? desktopSize,
-    StreamDisplayMode? displayMode,
     bool tcpOnly = false,
     bool lanOnly = false,
   }) async {
@@ -278,10 +274,9 @@ void main() {
         client.dispose();
       });
 
-      await client.connect(invitation, displayMode: StreamDisplayMode.extended, tcpOnly: true, lanOnly: true, confirm: (_) async => true);
+      await client.connect(invitation, tcpOnly: true, lanOnly: true, confirm: (_) async => true);
 
       expect(legacy.requestedPairing, isTrue);
-      expect(legacy.requestedDisplayMode, StreamDisplayMode.extended);
       expect(legacy.requestedTcpOnly, isTrue);
       expect(legacy.requestedLanOnly, isTrue);
       expect(legacy.attemptedDirectConnection, isFalse);

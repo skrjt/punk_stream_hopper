@@ -27,6 +27,7 @@
 #include "hevc_capture.h"
 #include "input_mapping.h"
 #include "native_hevc_decoder.h"
+#include "system_keys.h"
 
 namespace psh {
 namespace {
@@ -453,15 +454,15 @@ class DesktopControls final : public flutter::Plugin {
       }
       InputResult(input_.Scroll(*horizontal, *vertical), result);
     } else if (method == "key") {
-      const auto usage = IntegerField(arguments, "usbHidUsage");
+      const auto code = IntegerField(arguments, "code");
       const auto* pressed = Field<bool>(arguments, "pressed");
-      if (!usage || *usage < 0 || *usage > UINT32_MAX || !pressed) {
+      if (!code || !IsKeyboardScanCode(*code) || !pressed) {
         return InvalidArguments(result);
       }
       if (input_.HasInputTarget() && !CheckTarget(ReadPrimaryDisplay(), result)) {
         return;
       }
-      InputResult(input_.SetKey(ScanCodeForHidUsage(*usage), *pressed), result);
+      InputResult(input_.SetKey(static_cast<std::uint32_t>(*code), *pressed), result);
     } else if (method == "releaseAll") {
       InputResult(input_.ReleaseAll(), result);
     } else if (method == "pinInputTarget") {
@@ -697,6 +698,7 @@ void RegisterDesktopControls(flutter::PluginRegistry* registry) {
           ->GetRegistrar<flutter::PluginRegistrarWindows>(
               registry->GetRegistrarForPlugin("PSHDesktopControls"));
   registrar->AddPlugin(std::make_unique<DesktopControls>(registrar));
+  registrar->AddPlugin(std::make_unique<SystemKeys>(registrar));
   registrar->AddPlugin(std::make_unique<CaptureChannel>(registrar));
 }
 

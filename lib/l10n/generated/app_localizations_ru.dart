@@ -85,7 +85,8 @@ class AppLocalizationsRu extends AppLocalizations {
   String get backgroundHosting => 'Фоновый доступ к Mac';
 
   @override
-  String get backgroundHint => 'Не давать Mac засыпать и будить основной экран при подключении. Экран по-прежнему может блокироваться.';
+  String get backgroundHint =>
+      'Не давать Mac засыпать и создавать виртуальный рабочий стол при подключении. Экран по-прежнему может блокироваться.';
 
   @override
   String get backgroundActive => 'Закрытие окна не остановит приём. TCP-DIRECT передаёт видео без шифрования, включая экран блокировки.';
@@ -95,7 +96,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get backgroundDisplay =>
-      'macOS не предоставила доступ к основному экрану. Проверьте разрешения на запись экрана и удалённый рабочий стол на Mac.';
+      'macOS не удалось подготовить виртуальный дисплей. Проверьте разрешения на Mac или снизьте разрешение экрана либо частоту обновления.';
 
   @override
   String get stopHosting => 'Остановить приём';
@@ -154,18 +155,6 @@ class AppLocalizationsRu extends AppLocalizations {
   String get automatic => 'Авто';
 
   @override
-  String get primaryDisplay => 'Основной дисплей';
-
-  @override
-  String get virtualPrimary => 'Основной виртуальный без зеркала';
-
-  @override
-  String get virtualExtended => 'Отдельный виртуальный дисплей';
-
-  @override
-  String get currentPrimary => 'Текущий основной экран';
-
-  @override
   String get connectToComputer => 'Подключение к ПК';
 
   @override
@@ -209,19 +198,6 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get pairOnOther => 'На другом ПК нужно ввести код сопряжения.';
-
-  @override
-  String get hostDisplay => 'Дисплей хоста';
-
-  @override
-  String get hostDisplayHint => 'Режим экрана задаётся в настройках хоста.';
-
-  @override
-  String get macDisplayHint =>
-      'На время сеанса виртуальный экран становится основным на Mac. Подключённые мониторы остаются отдельными экранами.';
-
-  @override
-  String get windowsDisplayHint => 'Хосты Windows и Linux передают основной экран. Отдельный виртуальный дисплей доступен на macOS.';
 
   @override
   String get lanOnly => 'Только локальный маршрут';
@@ -433,6 +409,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get syncClipboard => 'Синхронизировать буфер обмена';
 
   @override
+  String get hideLocalCursor => 'Скрывать локальный курсор';
+
+  @override
   String get reduceQuality => 'Снижать качество вне фокуса';
 
   @override
@@ -535,7 +514,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get invitationUsed => 'Приглашение уже использовано. Запустите трансляцию заново';
 
   @override
-  String get displayUnsupported => 'Хост не поддерживает выбранный режим дисплея.';
+  String get displayUnsupported => 'Хост не поддерживает запрошенный режим дисплея. Обновите приложение на хосте.';
 
   @override
   String negotiationFailed(int status) {

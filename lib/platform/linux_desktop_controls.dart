@@ -1,17 +1,13 @@
 import 'package:flutter/services.dart';
 
+import 'desktop_key_map.dart';
+
 /// GTK window and X11 desktop controls for a Linux session.
 class LinuxDesktopControls {
   const LinuxDesktopControls();
 
   /// Desktop commands associated with the current Flutter window.
   static const _channel = MethodChannel('punk_stream_hopper/linux');
-
-  /// Physical XKB codes indexed by keyboard HID usage.
-  static final _keycodes = {
-    for (final entry in kLinuxToPhysicalKey.entries)
-      if (entry.key >= 8 && entry.key <= 255) entry.value.usbHidUsage: entry.key,
-  };
 
   /// X button identifiers for individual Flutter pointer masks.
   static const _buttons = {1: 1, 2: 3, 4: 2, 8: 8, 16: 9};
@@ -70,11 +66,7 @@ class LinuxDesktopControls {
   Future<void> scroll(double dx, double dy) => _channel.invokeMethod<void>('scroll', {'dx': dx, 'dy': dy});
 
   /// Applies a physical key transition when X11 has a matching keycode.
-  Future<void> key(int usage, bool pressed) async {
-    final code = _keycodes[usage];
-    if (code == null) return;
-    await _channel.invokeMethod<void>('key', {'code': code, 'pressed': pressed});
-  }
+  Future<void> key(int usage, bool pressed) => DesktopKeyMap.linux.send(_channel, usage, pressed);
 
   /// Releases only the input held by this viewer.
   Future<void> releaseAll() => _channel.invokeMethod<void>('releaseAll');

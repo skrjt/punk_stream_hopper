@@ -6,7 +6,7 @@ import '../media/desktop_media.dart';
 import '../platform/macos_desktop_controls.dart';
 import 'lan_desktop_platform.dart';
 
-/// Binds capture and input to the selected macOS display.
+/// Binds capture and input to the unmirrored virtual primary display.
 final class MacOsRemoteDesktopPlatform extends LanDesktopPlatform {
   MacOsRemoteDesktopPlatform({required this._controls, required super.discovery, super.trust, super.viewerDisplay})
     : super(
@@ -20,17 +20,7 @@ final class MacOsRemoteDesktopPlatform extends LanDesktopPlatform {
         prepare: _controls.prepareHosting,
         releaseDisplay: _controls.releaseHostingDisplay,
         targetLost: () => _controls.targetLost,
-        backgroundHost: (
-          start: _controls.startBackgroundHosting,
-          attach: () async {
-            try {
-              return await _controls.attachBackgroundDisplay();
-            } on PlatformException {
-              throw const SignalException(SignalException.displayUnavailable);
-            }
-          },
-          stop: _controls.stopBackgroundHosting,
-        ),
+        backgroundHost: (start: _controls.startBackgroundHosting, stop: _controls.stopBackgroundHosting),
       );
 
   /// Native display selection and input operations.
@@ -51,15 +41,13 @@ final class MacOsRemoteDesktopPlatform extends LanDesktopPlatform {
   }
 
   @override
-  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, StreamDisplayMode displayMode, {required int refreshRate}) =>
-      _controls.pinInputTarget(
-        width: size.width,
-        height: size.height,
-        primary: displayMode == StreamDisplayMode.primary || displayMode == StreamDisplayMode.virtualPrimary,
-        mirror: displayMode != StreamDisplayMode.virtualPrimary,
-        existing: displayMode == StreamDisplayMode.existing,
-        refreshRate: refreshRate,
-      );
+  Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, {required int refreshRate}) async {
+    try {
+      return await _controls.pinInputTarget(width: size.width, height: size.height, refreshRate: refreshRate);
+    } on PlatformException {
+      throw const SignalException(SignalException.displayUnavailable);
+    }
+  }
 
   @override
   Future<void> clearInputTarget() => _controls.clearInputTarget();

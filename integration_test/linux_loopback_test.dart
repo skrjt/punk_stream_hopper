@@ -63,7 +63,7 @@ void main() {
               host = await linux.startHosting(profile);
               final invitation = host!.invitation;
               final loopback = PairingInvitation.parse(invitation.code.replaceFirst(invitation.endpoint.host, '127.0.0.1'));
-              client = await linux.connect(loopback, profile: profile, onClosed: () {}, displayMode: StreamDisplayMode.existing);
+              client = await linux.connect(loopback, profile: profile, onClosed: () {});
               expect(client!.aspectRatioChanges.value, greaterThan(0));
             });
             final connected = client!;

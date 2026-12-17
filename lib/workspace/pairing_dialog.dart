@@ -10,38 +10,6 @@ import '../l10n/strings.dart';
 import 'stream_profile_fields.dart';
 import 'workspace_panel.dart';
 
-/// Display layouts available during connection setup.
-enum _DisplayChoice {
-  /// Use the host default.
-  automatic(null),
-
-  /// Mirror the primary desktop.
-  primary(StreamDisplayMode.primary),
-
-  /// Make the virtual desktop primary without mirroring.
-  virtualPrimary(StreamDisplayMode.virtualPrimary),
-
-  /// Create an independent virtual desktop.
-  extended(StreamDisplayMode.extended),
-
-  /// Use the current primary screen.
-  existing(StreamDisplayMode.existing);
-
-  const _DisplayChoice(this.mode);
-
-  /// Requested host layout, absent for automatic selection.
-  final StreamDisplayMode? mode;
-
-  /// Display name of the layout choice.
-  String label(BuildContext context) => switch (this) {
-    automatic => context.strings.automatic,
-    primary => context.strings.primaryDisplay,
-    virtualPrimary => context.strings.virtualPrimary,
-    extended => context.strings.virtualExtended,
-    existing => context.strings.currentPrimary,
-  };
-}
-
 /// Connection settings and interactive code verification.
 class PairingDialog extends StatefulWidget {
   const PairingDialog({required this.controller, required this.device, super.key});
@@ -76,9 +44,6 @@ class _PairingDialogState extends State<PairingDialog> {
   /// Failure shown alongside editable settings.
   String? _errorMessage;
 
-  /// Selected remote desktop layout.
-  _DisplayChoice _display = _DisplayChoice.automatic;
-
   /// Whether both peers must use the selected local route.
   bool _lanOnly = false;
 
@@ -102,11 +67,8 @@ class _PairingDialogState extends State<PairingDialog> {
     _ => null,
   };
 
-  /// Whether the host supplies desktop geometry.
-  bool get _usesExistingScreen => _display == _DisplayChoice.existing;
-
   /// Whether the active resolution fields allow submission.
-  bool get _hasValidSizes => (_usesExistingScreen || _desktopSizeIsValid) && _video.isValid;
+  bool get _hasValidSizes => _desktopSizeIsValid && _video.isValid;
 
   /// Only manual connections require an invitation.
   bool get _useInvitation => widget.device == null;
@@ -248,55 +210,19 @@ class _PairingDialogState extends State<PairingDialog> {
         ] else if (!_trusted)
           Text(context.strings.pairOnOther),
         const SizedBox(height: 14),
-        DropdownButtonFormField<_DisplayChoice>(
-          initialValue: _display,
-          decoration: InputDecoration(
-            labelText: context.strings.hostDisplay,
-            helperText: _usesExistingScreen
-                ? context.strings.hostDisplayHint
-                : _display == _DisplayChoice.virtualPrimary
-                ? context.strings.macDisplayHint
-                : context.strings.windowsDisplayHint,
-            helperMaxLines: 3,
-          ),
-          isExpanded: true,
-          items: [
-            for (final option in _DisplayChoice.values)
-              DropdownMenuItem(
-                value: option,
-                child: Text(option.label(context), overflow: TextOverflow.ellipsis),
-              ),
-          ],
-          onChanged: _isConnecting
-              ? null
-              : (option) {
-                  if (option != null) setState(() => _display = option);
-                },
-        ),
-        Visibility(
-          visible: !_usesExistingScreen,
-          maintainState: true,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 14),
-            child: StreamDesktopSizeFields(
-              key: const ValueKey('connectionDesktopSizeFields'),
-              viewerSize: _viewerDesktopSize(),
-              enabled: !_isConnecting && !_usesExistingScreen,
-              onChanged: (size, isValid) => setState(() {
-                _desktopSize = size;
-                _desktopSizeIsValid = isValid;
-              }),
-            ),
-          ),
+        StreamDesktopSizeFields(
+          key: const ValueKey('connectionDesktopSizeFields'),
+          viewerSize: _viewerDesktopSize(),
+          enabled: !_isConnecting,
+          onChanged: (size, isValid) => setState(() {
+            _desktopSize = size;
+            _desktopSizeIsValid = isValid;
+          }),
         ),
         const SizedBox(height: 14),
         StreamProfileFields(
           key: const ValueKey('connectionStreamProfile'),
-          desktopSize: _usesExistingScreen
-              ? _viewerDesktopSize()
-              : _desktopSizeIsValid
-              ? _desktopSize
-              : null,
+          desktopSize: _desktopSizeIsValid ? _desktopSize : null,
           enabled: !_isConnecting,
           allowHighFrameRate: widget.controller.readMonitor != null,
           monitorFps: _monitorFps,
@@ -327,17 +253,15 @@ class _PairingDialogState extends State<PairingDialog> {
     });
     try {
       // The window can move to another monitor while the dialog is open.
-      if (_desktopSize == null || _usesExistingScreen || _video.matchMonitorRate) await _refreshViewerMonitor();
+      if (_desktopSize == null || _video.matchMonitorRate) await _refreshViewerMonitor();
       if (!mounted) return;
-      final viewerSize = _viewerDesktopSize();
-      final desktopSize = _usesExistingScreen ? null : _desktopSize ?? viewerSize;
-      final profile = _video.resolve(desktopSize ?? viewerSize, monitorFps: _monitorFps);
+      final desktopSize = _desktopSize ?? _viewerDesktopSize();
+      final profile = _video.resolve(desktopSize, monitorFps: _monitorFps);
       if (_useInvitation) {
         await widget.controller.connect(
           _applyAddress(invitation),
           profile: profile,
           desktopSize: desktopSize,
-          displayMode: _display.mode,
           lanOnly: _lanOnly,
           confirm: _confirmPairing,
         );
@@ -346,7 +270,6 @@ class _PairingDialogState extends State<PairingDialog> {
           widget.device!.address,
           profile: profile,
           desktopSize: desktopSize,
-          displayMode: _display.mode,
           lanOnly: _lanOnly,
           confirm: _confirmPairing,
         );
