@@ -83,17 +83,23 @@ class AppLocalizationsEn extends AppLocalizations {
   String get enableRequests => 'Enable incoming connections so other devices can request access.';
 
   @override
-  String get backgroundHosting => 'Background access on this Mac';
+  String get backgroundHint => 'Hosting keeps this Mac awake while idle. When closing the window, you can keep hosting in the background.';
 
   @override
-  String get backgroundHint => 'Keep the Mac awake and create a virtual desktop on connection. The screen can still lock.';
+  String get backgroundActive => 'TCP-DIRECT sends video without encryption, including the lock screen.';
 
   @override
-  String get backgroundActive =>
-      'Closing the window keeps hosting active. TCP-DIRECT sends video without encryption, including the lock screen.';
+  String get hostCloseTitle => 'Keep hosting in the background?';
 
   @override
-  String get backgroundBusy => 'Disconnect the viewer before changing background access.';
+  String get hostCloseMessage =>
+      'Paired devices will still be able to connect to this Mac. Click the Dock icon to return. Quitting disconnects all sessions.';
+
+  @override
+  String get keepHosting => 'Keep hosting';
+
+  @override
+  String get quitApplication => 'Quit';
 
   @override
   String get backgroundDisplay =>

@@ -1,7 +1,7 @@
 part of 'lan_desktop_platform.dart';
 
 /// Owns the advertised invitation, input queue and active capture.
-final class _LanHostSession implements BackgroundHostSession {
+final class _LanHostSession implements HostSession {
   _LanHostSession(this._platform, this._discovery, this._releaseDisplay, this._onInvitationChanged, this._deviceId);
 
   /// Capture and input adapter for this host.
@@ -40,34 +40,6 @@ final class _LanHostSession implements BackgroundHostSession {
   /// Whether incoming commands may still reach the target.
   bool _acceptInput = false;
 
-  /// Held across viewer disconnects, never across hosting sessions.
-  BackgroundHostAdapter? _background;
-
-  @override
-  bool? get backgroundHosting => _platform.backgroundHost == null ? null : _background != null;
-
-  @override
-  Future<void> setBackgroundHosting(bool enabled) => _lifecycle.synchronized(() async {
-    final adapter = _platform.backgroundHost;
-    if (_closing != null || adapter == null || enabled == backgroundHosting) return;
-    if (_active != null) throw BackgroundHostFailure.viewerConnected;
-    if (!enabled) return _stopBackground();
-    try {
-      await adapter.start();
-      _background = adapter;
-    } catch (_) {
-      await adapter.stop();
-      rethrow;
-    }
-  });
-
-  Future<void> _stopBackground() async {
-    final adapter = _background;
-    if (adapter == null) return;
-    await adapter.stop();
-    _background = null;
-  }
-
   @override
   PairingInvitation get invitation => signaling.invitation;
 
@@ -98,7 +70,7 @@ final class _LanHostSession implements BackgroundHostSession {
         try {
           await _closePeer();
         } finally {
-          await _stopBackground();
+          await _platform.backgroundHost?.stop();
         }
       });
     }

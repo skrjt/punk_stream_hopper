@@ -24,15 +24,6 @@ class _DesktopFake extends DesktopController {
   String? hostInvitation;
 
   @override
-  bool? backgroundHosting;
-
-  @override
-  Future<void> setBackgroundHosting(bool enabled) async {
-    backgroundHosting = enabled;
-    notifyListeners();
-  }
-
-  @override
   List<DiscoveredPeer> devices = [];
   @override
   List<PairedDevice> offlineDevices = [];
@@ -287,23 +278,44 @@ void main() {
       expect(invitation, findsOneWidget);
     });
 
-    testWidgets('Only a supported active host offers background access', (tester) async {
-      controller.backgroundHosting = false;
+    testWidgets('macOS asks how to close only during hosting and preserves the invitation', (tester) async {
       await showWorkspace(tester);
-      final option = find.text('Background access on this Mac');
-      expect(option, findsNothing);
+      const channel = MethodChannel('punk_stream_hopper/macos/window');
+      Future<String> requestClose() async {
+        final response = Completer<String>();
+        unawaited(
+          tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+            channel.name,
+            channel.codec.encodeMethodCall(const MethodCall('confirmHostClose')),
+            (reply) => response.complete(channel.codec.decodeEnvelope(reply!) as String),
+          ),
+        );
+        return response.future;
+      }
+
+      final prompt = find.text('Keep hosting in the background?');
+      expect(await requestClose(), 'cancel');
+      expect(prompt, findsNothing);
       await tester.tap(find.text('Start hosting'));
       await tester.pumpAndSettle();
-      expect(option, findsOneWidget);
-      await tester.ensureVisible(option);
-      await tester.tap(option);
-      await tester.pumpAndSettle();
-      expect(controller.backgroundHosting, isTrue);
+      expect(find.text('Background access on this Mac'), findsNothing);
       expect(find.textContaining('TCP-DIRECT sends video without encryption'), findsOneWidget);
+      final invitation = controller.hostInvitation;
+      for (final (button, action) in [('Cancel', 'cancel'), ('Keep hosting', 'hide'), ('Quit', 'quit')]) {
+        final response = requestClose();
+        await tester.pumpAndSettle();
+        expect(prompt, findsOneWidget);
+        await tester.tap(find.text(button));
+        await tester.pumpAndSettle();
+        expect(await response, action);
+        expect(prompt, findsNothing);
+        expect(controller.hostInvitation, invitation);
+      }
       await tester.tap(find.text('Stop hosting'));
       await tester.pumpAndSettle();
-      expect(option, findsNothing);
-    });
+      expect(await requestClose(), 'cancel');
+      expect(prompt, findsNothing);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
     testWidgets('Enabling hosting makes an invitation available on demand', (tester) async {
       await showWorkspace(tester);

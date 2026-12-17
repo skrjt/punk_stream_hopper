@@ -82,17 +82,23 @@ class AppLocalizationsRu extends AppLocalizations {
   String get enableRequests => 'Включите приём, чтобы другие устройства могли запросить доступ.';
 
   @override
-  String get backgroundHosting => 'Фоновый доступ к Mac';
+  String get backgroundHint => 'Пока включён приём, Mac не засыпает при бездействии. При закрытии окна можно оставить приём в фоне.';
 
   @override
-  String get backgroundHint =>
-      'Не давать Mac засыпать и создавать виртуальный рабочий стол при подключении. Экран по-прежнему может блокироваться.';
+  String get backgroundActive => 'TCP-DIRECT передаёт видео без шифрования, включая экран блокировки.';
 
   @override
-  String get backgroundActive => 'Закрытие окна не остановит приём. TCP-DIRECT передаёт видео без шифрования, включая экран блокировки.';
+  String get hostCloseTitle => 'Оставить приём подключений в фоне?';
 
   @override
-  String get backgroundBusy => 'Сначала завершите входящее подключение, затем измените фоновый доступ.';
+  String get hostCloseMessage =>
+      'Сопряжённые устройства смогут подключаться к этому Mac. Чтобы вернуться в приложение, нажмите его значок в Dock. При выходе все подключения прервутся.';
+
+  @override
+  String get keepHosting => 'Оставить в фоне';
+
+  @override
+  String get quitApplication => 'Выйти';
 
   @override
   String get backgroundDisplay =>

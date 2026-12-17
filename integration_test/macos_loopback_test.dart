@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:punk_stream_hopper/desktop/background_host.dart';
 import 'package:punk_stream_hopper/desktop/lan_desktop_platform.dart';
 import 'package:punk_stream_hopper/desktop/macos_remote_desktop_platform.dart';
 import 'package:punk_stream_hopper/platform/macos_desktop_controls.dart';
@@ -19,9 +18,8 @@ void main() {
       (tester) async {
         await tester.runAsync(() async {
           final platform = MacOsRemoteDesktopPlatform(controls: const MacOsDesktopControls(), discovery: null);
-          final host = await platform.startHosting((width: 1920, height: 1080, fps: 30)) as BackgroundHostSession;
+          final host = await platform.startHosting((width: 1920, height: 1080, fps: 30));
           try {
-            await host.setBackgroundHosting(true);
             // Optional manual lock window. No passwords, keys or gestures are automated.
             const delay = int.fromEnvironment('PSH_MANUAL_LOCK_SECONDS');
             if (delay > 0) await Future<void>.delayed(const Duration(seconds: delay));
@@ -31,7 +29,6 @@ void main() {
               final client = await platform.connect(loopback, onClosed: () {});
               try {
                 expect(client.aspectRatioChanges.value, greaterThan(0));
-                expect(host.backgroundHosting, isTrue);
               } finally {
                 await client.close();
               }
@@ -40,8 +37,6 @@ void main() {
               }
               expect(host.invitation.code, isNot(invitation.code));
             }
-            await host.setBackgroundHosting(false);
-            expect(host.backgroundHosting, isFalse);
           } finally {
             await host.close();
             await platform.close();
@@ -59,10 +54,9 @@ void main() {
             .lookupFunction<Uint32 Function(), int Function()>('CGMainDisplayID');
         await tester.runAsync(() async {
           final platform = MacOsRemoteDesktopPlatform(controls: const MacOsDesktopControls(), discovery: null);
-          final host = await platform.startHosting((width: 1280, height: 720, fps: 30)) as BackgroundHostSession;
+          final host = await platform.startHosting((width: 1280, height: 720, fps: 30));
           try {
             final original = mainDisplay();
-            await host.setBackgroundHosting(true);
             final invite = host.invitation;
             final loopback = PairingInvitation.parse(invite.code.replaceFirst(invite.endpoint.host, '127.0.0.1'));
             const desktop = (width: 1920, height: 1080);

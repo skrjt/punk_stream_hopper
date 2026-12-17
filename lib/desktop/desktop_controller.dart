@@ -86,12 +86,6 @@ abstract class DesktopController extends ChangeNotifier {
   /// Current invitation code, absent while hosting is disabled.
   String? get hostInvitation;
 
-  /// Null when the host does not offer a background mode.
-  bool? get backgroundHosting => null;
-
-  /// Keeps the signed-in desktop available until hosting ends.
-  Future<void> setBackgroundHosting(bool enabled) async {}
-
   /// Nearby devices with their connection endpoints.
   List<DiscoveredPeer> get devices;
 

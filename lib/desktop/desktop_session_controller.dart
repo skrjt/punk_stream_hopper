@@ -7,7 +7,6 @@ import 'package:stream_core/stream_core.dart';
 import 'package:stream_lan/stream_lan.dart' show LanPairingException;
 import 'package:synchronized/synchronized.dart';
 
-import 'background_host.dart';
 import 'desktop_client_session.dart';
 import 'desktop_controller.dart';
 import 'paired_device.dart';
@@ -94,25 +93,6 @@ final class DesktopSessionController extends DesktopController {
 
   @override
   String? get hostInvitation => _host?.invitation.code;
-
-  @override
-  bool? get backgroundHosting => switch (_host) {
-    final BackgroundHostSession session => session.backgroundHosting,
-    _ => null,
-  };
-
-  @override
-  Future<void> setBackgroundHosting(bool enabled) => _hostOperations.synchronized(() async {
-    final session = _host;
-    if (_closed || session is! BackgroundHostSession) return;
-    try {
-      await session.setBackgroundHosting(enabled);
-      _status = null;
-    } catch (error, stackTrace) {
-      _recordFailure(DesktopEvent.commandFailed, error, stackTrace);
-    }
-    _notify();
-  });
 
   @override
   PairingRequest? get pairingRequest => _pairing?.request;

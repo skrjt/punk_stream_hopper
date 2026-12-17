@@ -2,12 +2,30 @@ import 'package:flutter/services.dart';
 
 import 'desktop_key_map.dart';
 
+/// Choices returned to the native window after a close request.
+enum HostCloseAction { hide, quit, cancel }
+
 /// macOS display, permission and input controls.
 class MacOsDesktopControls {
   const MacOsDesktopControls();
 
   /// Channel for host system commands.
   static const _channel = MethodChannel('punk_stream_hopper/macos');
+
+  /// Close requests from the main window while a host session is active.
+  static const _window = MethodChannel('punk_stream_hopper/macos/window');
+
+  /// Uses the workspace language and navigator for the close prompt.
+  static void setHostCloseHandler(Future<HostCloseAction> Function()? confirm) {
+    if (confirm == null) {
+      _window.setMethodCallHandler(null);
+      return;
+    }
+    _window.setMethodCallHandler((call) async {
+      if (call.method != 'confirmHostClose') throw MissingPluginException();
+      return (await confirm()).name;
+    });
+  }
 
   /// Notifications of changes to the capture target.
   static const _targetEvents = EventChannel('punk_stream_hopper/macos/target');

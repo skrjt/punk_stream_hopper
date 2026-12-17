@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
@@ -7,6 +8,7 @@ import '../desktop/desktop_controller.dart';
 import '../desktop/paired_device.dart';
 import '../desktop/viewer_display.dart';
 import '../l10n/strings.dart';
+import '../platform/macos_desktop_controls.dart';
 import 'desktop_workspace.dart';
 import 'host_invitation_dialog.dart';
 import 'pairing_approval_dialog.dart';
@@ -30,6 +32,9 @@ class DesktopPage extends StatefulWidget {
 
 /// Owns transient commands and incoming approval prompts.
 class _DesktopPageState extends State<DesktopPage> {
+  /// Only the macOS window can remain available in the Dock after closing.
+  final _macWindow = defaultTargetPlatform == TargetPlatform.macOS;
+
   /// Latest local failure that takes precedence over session feedback.
   DesktopStatus? _commandError;
 
@@ -54,6 +59,7 @@ class _DesktopPageState extends State<DesktopPage> {
   @override
   void initState() {
     super.initState();
+    if (_macWindow) MacOsDesktopControls.setHostCloseHandler(_confirmHostClose);
     _controller.addListener(_schedulePairingPrompt);
     _schedulePairingPrompt();
   }
@@ -69,6 +75,7 @@ class _DesktopPageState extends State<DesktopPage> {
 
   @override
   void dispose() {
+    if (_macWindow) MacOsDesktopControls.setHostCloseHandler(null);
     _controller.removeListener(_schedulePairingPrompt);
     super.dispose();
   }
@@ -98,7 +105,6 @@ class _DesktopPageState extends State<DesktopPage> {
                 onSelectSaved: (device, {required edit}) => unawaited(_selectSaved(device, edit: edit)),
                 isBusy: _isCommandInProgress,
                 onToggleHosting: _toggleHosting,
-                onBackgroundHosting: (enabled) => unawaited(_run(() => _controller.setBackgroundHosting(enabled))),
                 onOpenInvitation: _openHostInvitation,
               ),
       );
@@ -195,6 +201,24 @@ class _DesktopPageState extends State<DesktopPage> {
         }
       }),
     );
+  }
+
+  /// Closing the window is separate from explicitly quitting the application.
+  Future<HostCloseAction> _confirmHostClose() async {
+    if (!mounted || _controller.hostInvitation == null) return HostCloseAction.cancel;
+    final choice = await showDialog<HostCloseAction>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.strings.hostCloseTitle),
+        content: Text(context.strings.hostCloseMessage),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, HostCloseAction.cancel), child: Text(context.strings.cancel)),
+          TextButton(onPressed: () => Navigator.pop(context, HostCloseAction.quit), child: Text(context.strings.quitApplication)),
+          FilledButton(onPressed: () => Navigator.pop(context, HostCloseAction.hide), child: Text(context.strings.keepHosting)),
+        ],
+      ),
+    );
+    return choice ?? HostCloseAction.cancel;
   }
 
   /// Changes incoming availability and presents startup failures.

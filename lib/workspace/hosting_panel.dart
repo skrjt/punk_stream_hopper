@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/strings.dart';
@@ -9,8 +10,6 @@ class HostingPanel extends StatelessWidget {
     required this.isHosting,
     required this.isBusy,
     required this.onToggleHosting,
-    required this.backgroundHosting,
-    required this.onBackgroundHosting,
     required this.onOpenInvitation,
     super.key,
   });
@@ -23,12 +22,6 @@ class HostingPanel extends StatelessWidget {
 
   /// Requests a change in broadcast state.
   final VoidCallback onToggleHosting;
-
-  /// Only available during a supported host session.
-  final bool? backgroundHosting;
-
-  /// Requests the new mode without storing a second copy in the UI.
-  final ValueChanged<bool> onBackgroundHosting;
 
   /// Opens the active invitation.
   final VoidCallback onOpenInvitation;
@@ -46,20 +39,11 @@ class HostingPanel extends StatelessWidget {
         title: Text(isHosting ? context.strings.stopHosting : context.strings.startHosting),
       ),
       if (isHosting) ...[
-        if (backgroundHosting case final enabled?) ...[
+        if (defaultTargetPlatform == TargetPlatform.macOS) ...[
           const Divider(height: 16),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: enabled,
-            onChanged: isBusy ? null : (value) => onBackgroundHosting(value!),
-            title: Text(context.strings.backgroundHosting),
-            subtitle: Text(context.strings.backgroundHint),
-          ),
-          if (enabled)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(context.strings.backgroundActive, style: Theme.of(context).textTheme.bodySmall),
-            ),
+          Text(context.strings.backgroundHint),
+          const SizedBox(height: 6),
+          Text(context.strings.backgroundActive, style: Theme.of(context).textTheme.bodySmall),
         ],
         const SizedBox(height: 12),
         FilledButton.tonalIcon(

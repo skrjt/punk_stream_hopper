@@ -227,29 +227,41 @@ abstract class AppLocalizations {
   /// **'Enable incoming connections so other devices can request access.'**
   String get enableRequests;
 
-  /// No description provided for @backgroundHosting.
-  ///
-  /// In en, this message translates to:
-  /// **'Background access on this Mac'**
-  String get backgroundHosting;
-
   /// No description provided for @backgroundHint.
   ///
   /// In en, this message translates to:
-  /// **'Keep the Mac awake and create a virtual desktop on connection. The screen can still lock.'**
+  /// **'Hosting keeps this Mac awake while idle. When closing the window, you can keep hosting in the background.'**
   String get backgroundHint;
 
   /// No description provided for @backgroundActive.
   ///
   /// In en, this message translates to:
-  /// **'Closing the window keeps hosting active. TCP-DIRECT sends video without encryption, including the lock screen.'**
+  /// **'TCP-DIRECT sends video without encryption, including the lock screen.'**
   String get backgroundActive;
 
-  /// No description provided for @backgroundBusy.
+  /// No description provided for @hostCloseTitle.
   ///
   /// In en, this message translates to:
-  /// **'Disconnect the viewer before changing background access.'**
-  String get backgroundBusy;
+  /// **'Keep hosting in the background?'**
+  String get hostCloseTitle;
+
+  /// No description provided for @hostCloseMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired devices will still be able to connect to this Mac. Click the Dock icon to return. Quitting disconnects all sessions.'**
+  String get hostCloseMessage;
+
+  /// No description provided for @keepHosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep hosting'**
+  String get keepHosting;
+
+  /// No description provided for @quitApplication.
+  ///
+  /// In en, this message translates to:
+  /// **'Quit'**
+  String get quitApplication;
 
   /// No description provided for @backgroundDisplay.
   ///

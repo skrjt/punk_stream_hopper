@@ -48,9 +48,9 @@ Open PSH on both computers and keep the host unlocked for pairing.
 ### Leave a signed-in Mac available
 
 1. Sign in locally, start hosting and [pair your viewer](#connect-two-computers). Check [Mac permissions](#mac-permissions) before leaving the Mac unattended.
-2. Select **Background access on this Mac** below the hosting switch. PSH keeps the system awake during idle time. The display can sleep and macOS can lock normally. Closing the window hides PSH. Click its Dock icon to return.
+2. Close the window and choose **Keep hosting**. Paired devices can still connect. Click the Dock icon to return and approve new devices. While hosting is on, PSH keeps the system awake during idle time. The display can sleep and macOS can lock normally.
 3. Lock the Mac and select it on the paired viewer. PSH wakes the Mac and requests a virtual primary display. If you see the macOS lock screen and it accepts remote input, enter your password there. PSH has no separate password form. If the screen is blank or input is blocked, check permissions locally. Test with the monitor unplugged before relying on remote access.
-4. Disconnect the viewer to leave hosting available. **Stop hosting** or quit PSH to end access. After logout or restart, sign in locally and enable hosting again.
+4. Disconnect the viewer to leave hosting available. Select **Stop hosting** or quit PSH with **⌘Q** to end access. After logout or restart, sign in locally and enable hosting again.
 
 If the Mac has no main display during setup, PSH prepares a 1920 × 1080 virtual primary at 60 Hz. A connection can reuse that display or request a different size and refresh rate. PSH releases the virtual display on disconnect.
 

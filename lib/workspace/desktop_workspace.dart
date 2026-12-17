@@ -19,7 +19,6 @@ class DesktopWorkspace extends StatelessWidget {
     required this.onSelectSaved,
     required this.isBusy,
     required this.onToggleHosting,
-    required this.onBackgroundHosting,
     required this.onOpenInvitation,
     super.key,
   });
@@ -50,9 +49,6 @@ class DesktopWorkspace extends StatelessWidget {
 
   /// Requests a change in incoming availability.
   final VoidCallback onToggleHosting;
-
-  /// Changes availability in the current signed-in session.
-  final ValueChanged<bool> onBackgroundHosting;
 
   /// Displays the current broadcast invitation.
   final VoidCallback onOpenInvitation;
@@ -187,8 +183,6 @@ class DesktopWorkspace extends StatelessWidget {
       isHosting: controller.hostInvitation != null,
       isBusy: isBusy,
       onToggleHosting: onToggleHosting,
-      backgroundHosting: controller.backgroundHosting,
-      onBackgroundHosting: onBackgroundHosting,
       onOpenInvitation: onOpenInvitation,
     );
     if (wide) {

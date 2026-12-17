@@ -141,6 +141,7 @@ abstract class LanDesktopPlatform
     final trust = _trust;
     final host = _LanHostSession(this, _discovery, _releaseDisplay, onInvitationChanged, trust?.deviceId);
     try {
+      await backgroundHost?.start();
       final interface = await LanInterfaces.preferred();
       final address = (interface?.address ?? InternetAddress.loopbackIPv4).address;
       host.signaling = await SignalHost.open(
@@ -156,12 +157,17 @@ abstract class LanDesktopPlatform
         onDesktopOffer: (offer, requested, _, size) => host.acceptOffer(offer, requested ?? profile, size),
       );
     } catch (_) {
-      await _releaseDisplay?.call();
+      await backgroundHost?.stop();
       rethrow;
     }
-    host.watchTarget(targetLost);
-    host.advertise();
-    return host;
+    try {
+      host.watchTarget(targetLost);
+      host.advertise();
+      return host;
+    } catch (_) {
+      await host.close();
+      rethrow;
+    }
   }
 
   @override

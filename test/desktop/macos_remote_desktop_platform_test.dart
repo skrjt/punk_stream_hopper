@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:punk_stream_hopper/desktop/background_host.dart';
 import 'package:punk_stream_hopper/desktop/desktop_session_controller.dart';
 import 'package:punk_stream_hopper/desktop/macos_remote_desktop_platform.dart';
 import 'package:punk_stream_hopper/platform/macos_desktop_controls.dart';
@@ -99,7 +98,7 @@ void main() {
         await controller.startHosting();
         expect(controller.statusMessage, isNull);
         expect(controller.hostInvitation, startsWith('punk://'));
-        expect(calls, ['prepareHosting', 'prepareHosting']);
+        expect(calls, ['prepareHosting', 'prepareHosting', 'startBackgroundHosting']);
       });
     }
 
@@ -117,32 +116,27 @@ void main() {
         await controller.shutdown();
         controller.dispose();
       });
-      expect(controller.backgroundHosting, isNull);
       await controller.startHosting();
-      expect(controller.backgroundHosting, isFalse);
-      await controller.setBackgroundHosting(true);
+      expect(controller.hostInvitation, isNull);
       expect(controller.statusMessage?.error, isA<PlatformException>());
-      expect(controller.backgroundHosting, isFalse);
       expect(calls, ['prepareHosting', 'startBackgroundHosting', 'stopBackgroundHosting']);
       fail = false;
       calls.clear();
-      await controller.setBackgroundHosting(true);
-      await controller.setBackgroundHosting(true);
-      expect(controller.backgroundHosting, isTrue);
-      expect(controller.statusMessage, isNull);
-      await controller.setBackgroundHosting(false);
-      expect(controller.backgroundHosting, isFalse);
-      await controller.setBackgroundHosting(true);
-      await controller.stopHosting();
-      expect(controller.backgroundHosting, isNull);
       await controller.startHosting();
-      expect(controller.backgroundHosting, isFalse);
+      await controller.startHosting();
+      expect(controller.hostInvitation, isNotNull);
+      expect(controller.statusMessage, isNull);
+      await controller.stopHosting();
+      expect(controller.hostInvitation, isNull);
+      await controller.startHosting();
+      await controller.shutdown();
       expect(calls, [
-        'startBackgroundHosting',
-        'stopBackgroundHosting',
+        'prepareHosting',
         'startBackgroundHosting',
         'stopBackgroundHosting',
         'prepareHosting',
+        'startBackgroundHosting',
+        'stopBackgroundHosting',
       ]);
     });
 
@@ -185,12 +179,12 @@ void main() {
         }
         return null;
       });
-      final host = await macos.startHosting(profile) as BackgroundHostSession;
+      final rearmed = Completer<void>();
+      final host = await macos.startDiscoverableHosting(approve: (_) async => false, onInvitationChanged: rearmed.complete);
       addTearDown(() async {
         await host.close();
         await macos.close();
       });
-      await host.setBackgroundHosting(true);
       final invite = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
       Future<String> offer(PairingInvitation ticket) =>
           HttpOverrides.runWithHttpOverrides(() => SignalClient.sendOffer(ticket, 'offer'), _LoopbackHttpOverrides());
@@ -201,18 +195,15 @@ void main() {
         offer(invite),
         throwsA(isA<SignalException>().having((e) => e.status, 'status', SignalException.displayUnavailable)),
       );
-      expect(host.backgroundHosting, isTrue);
       expect(calls.last, 'releaseHostingDisplay');
       unavailable = false;
       await offer(invite);
       expect(calls.last, 'pinInputTarget');
-      await expectLater(host.setBackgroundHosting(false), throwsA(BackgroundHostFailure.viewerConnected));
       final used = host.invitation;
       await webRtc.peerEvent({'event': 'peerConnectionState', 'state': 'disconnected'});
-      await host.setBackgroundHosting(true);
+      await rearmed.future.timeout(const Duration(seconds: 3));
       expect(host.invitation.code, isNot(used.code));
       expect(calls.last, 'releaseHostingDisplay');
-      expect(host.backgroundHosting, isTrue);
       final next = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
       await expectLater(offer(invite), throwsA(isA<SignalException>()));
       final reconnect = WebRtcPlatform(messenger)
@@ -252,12 +243,12 @@ void main() {
           if (call.method == 'pinInputTarget') return {'sourceId': '2', 'width': 5120, 'height': 1440};
           return null;
         });
-        final host = await macos.startHosting(profile) as BackgroundHostSession;
+        final rearmed = Completer<void>();
+        final host = await macos.startDiscoverableHosting(approve: (_) async => false, onInvitationChanged: rearmed.complete);
         addTearDown(() async {
           await host.close();
           await macos.close();
         });
-        await host.setBackgroundHosting(true);
         final invite = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
         await HttpOverrides.runWithHttpOverrides(
           () => SignalClient.sendOffer(
@@ -274,8 +265,7 @@ void main() {
         final capture = webRtc.argumentsFor('getDisplayMedia').single as Map;
         expect(capture['constraints']['video']['deviceId'], {'exact': '2'});
         await webRtc.peerEvent({'event': 'peerConnectionState', 'state': 'disconnected'});
-        await host.setBackgroundHosting(true);
-        expect(host.backgroundHosting, isTrue);
+        await rearmed.future.timeout(const Duration(seconds: 3));
         expect(calls.map((call) => call.method), [
           'prepareHosting',
           'startBackgroundHosting',
@@ -286,40 +276,37 @@ void main() {
       });
     }
 
-    for (final background in [false, true]) {
-      for (final direct in [false, true]) {
-        test('HEVC negotiates direct video only when offered (direct=$direct, background=$background)', () async {
-          debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
-          addTearDown(() => debugDefaultTargetPlatformOverride = null);
-          WebRtcPlatform(messenger)
-            ..localType = 'answer'
-            ..gathersImmediately = true
-            ..install();
-          messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
-          messenger.setMockMethodCallHandler(channel, (call) async {
-            if (call.method == 'pinInputTarget') {
-              expect(call.arguments, {'width': 1920, 'height': 1080, 'refreshRate': 120});
-              return {'sourceId': '2', 'width': 1920, 'height': 1080};
-            }
-            return null;
-          });
-          final host = await macos.startHosting(profile) as BackgroundHostSession;
-          addTearDown(() async {
-            await host.close();
-            await macos.close();
-          });
-          await host.setBackgroundHosting(background);
-          final invite = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
-          const marker = 'a=x-punk-direct-tcp:1';
-          final offer = 'v=0\r\na=x-punk-native-hevc:1\r\n${direct ? '$marker\r\n' : ''}';
-          final answer = await HttpOverrides.runWithHttpOverrides(
-            () => SignalClient.sendOffer(invite, offer, profile: (width: 1920, height: 1080, fps: 120)),
-            _LoopbackHttpOverrides(),
-          );
-          expect(answer, contains('a=x-punk-native-hevc:1'));
-          expect(answer.contains(marker), direct);
+    for (final direct in [false, true]) {
+      test('HEVC negotiates direct video only when offered (direct=$direct)', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        WebRtcPlatform(messenger)
+          ..localType = 'answer'
+          ..gathersImmediately = true
+          ..install();
+        messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'pinInputTarget') {
+            expect(call.arguments, {'width': 1920, 'height': 1080, 'refreshRate': 120});
+            return {'sourceId': '2', 'width': 1920, 'height': 1080};
+          }
+          return null;
         });
-      }
+        final host = await macos.startHosting(profile);
+        addTearDown(() async {
+          await host.close();
+          await macos.close();
+        });
+        final invite = PairingInvitation.parse(host.invitation.code.replaceFirst(host.invitation.endpoint.host, '127.0.0.1'));
+        const marker = 'a=x-punk-direct-tcp:1';
+        final offer = 'v=0\r\na=x-punk-native-hevc:1\r\n${direct ? '$marker\r\n' : ''}';
+        final answer = await HttpOverrides.runWithHttpOverrides(
+          () => SignalClient.sendOffer(invite, offer, profile: (width: 1920, height: 1080, fps: 120)),
+          _LoopbackHttpOverrides(),
+        );
+        expect(answer, contains('a=x-punk-native-hevc:1'));
+        expect(answer.contains(marker), direct);
+      });
     }
 
     test('Stopping hosting releases the display after capture', () async {
@@ -362,7 +349,14 @@ void main() {
 
       await Future.wait([host.close(), host.close()]);
 
-      expect(calls, ['prepareHosting', 'pinInputTarget', 'clearInputTarget', 'releaseHostingDisplay']);
+      expect(calls, [
+        'prepareHosting',
+        'startBackgroundHosting',
+        'pinInputTarget',
+        'clearInputTarget',
+        'releaseHostingDisplay',
+        'stopBackgroundHosting',
+      ]);
     });
 
     test('Disconnect releases held input and cancels pending events', () async {
@@ -416,7 +410,16 @@ void main() {
       await cleared.future;
       await host.close();
       expect(held, isEmpty);
-      expect(calls, ['prepareHosting', 'pinInputTarget', 'button', 'key', 'clearInputTarget', 'releaseHostingDisplay']);
+      expect(calls, [
+        'prepareHosting',
+        'startBackgroundHosting',
+        'pinInputTarget',
+        'button',
+        'key',
+        'clearInputTarget',
+        'releaseHostingDisplay',
+        'stopBackgroundHosting',
+      ]);
       expect(webRtc.argumentsFor('peerConnectionClose'), hasLength(1));
       expect(webRtc.argumentsFor('streamDispose'), hasLength(1));
     });

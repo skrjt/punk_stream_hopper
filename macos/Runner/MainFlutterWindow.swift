@@ -7,6 +7,9 @@ class MainFlutterWindow: NSWindow {
   /// survive logout, Cmd-Q, or a crash.
   private var hostActivity: NSObjectProtocol?
 
+  private var windowChannel: FlutterMethodChannel?
+  private var closePromptPending = false
+
   func setHostActivity(_ enabled: Bool) {
     if enabled && hostActivity == nil {
       hostActivity = ProcessInfo.processInfo.beginActivity(
@@ -18,14 +21,23 @@ class MainFlutterWindow: NSWindow {
     }
   }
 
-  /// Keep the same engine, pairing state and network listener in the Dock.
-  /// Explicitly quitting still follows the normal Flutter shutdown path.
-  override func performClose(_ sender: Any?) {
-    guard hostActivity == nil else {
-      NSApp.hide(sender)
-      return
+  /// AppKit asks the window for both the close button and the Close menu item.
+  /// Explicit application termination follows the normal Flutter shutdown path.
+  @objc func windowShouldClose(_ sender: NSWindow) -> Bool {
+    guard let activity = hostActivity, let windowChannel else { return true }
+    guard !closePromptPending else { return false }
+    closePromptPending = true
+    windowChannel.invokeMethod("confirmHostClose", arguments: nil) { [weak self] reply in
+      guard let self else { return }
+      self.closePromptPending = false
+      guard self.hostActivity === activity, let action = reply as? String else { return }
+      switch action {
+      case "hide": NSApp.hide(nil)
+      case "quit": NSApp.terminate(nil)
+      default: break
+      }
     }
-    super.performClose(sender)
+    return false
   }
 
   override func awakeFromNib() {
@@ -35,7 +47,10 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
-    DesktopChannels.register(with: flutterViewController.registrar(forPlugin: "DesktopChannels"))
+    let desktop = flutterViewController.registrar(forPlugin: "DesktopChannels")
+    windowChannel = FlutterMethodChannel(
+      name: "punk_stream_hopper/macos/window", binaryMessenger: desktop.messenger)
+    DesktopChannels.register(with: desktop)
     NativeHevcDecoder.register(with: flutterViewController.registrar(forPlugin: "NativeHevcDecoder"))
 
     super.awakeFromNib()

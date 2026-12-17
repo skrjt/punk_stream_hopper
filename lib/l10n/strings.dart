@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:stream_lan/stream_lan.dart';
 
-import '../desktop/background_host.dart';
 import '../desktop/desktop_controller.dart';
 import '../desktop/paired_device.dart';
 import '../media/media_failure.dart';
@@ -36,7 +35,6 @@ extension DesktopFeedback on DesktopStatus {
       DesktopEvent.commandFailed => strings.commandFailed,
     };
     return switch (error) {
-      BackgroundHostFailure.viewerConnected => strings.backgroundBusy,
       PlatformException(code: 'macos_host_background_display') => strings.backgroundDisplay,
       WakeFailure.network => strings.wakeFailed,
       WakeFailure.timeout => strings.wakeTimeout,
