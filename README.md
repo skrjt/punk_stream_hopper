@@ -8,7 +8,7 @@ Control another **Windows, macOS or Linux** computer on your local network with 
 
 ## Screenshots
 
-![Devices on Travel Laptop showing Studio Mac and Office PC, with the Start hosting switch on the right](docs/screenshots/devices.png)
+![Travel Laptop shows a paired Windows PC, a nearby Linux computer and Studio Mac alongside the Start hosting switch](docs/screenshots/devices.png)
 
 Choose a computer from **Devices** to [pair the two computers](#connect-two-computers). Once connected, open [Stream settings](#stream-settings) to choose how much information appears over the remote desktop.
 
@@ -38,6 +38,10 @@ Open PSH on both computers and keep the host unlocked for pairing.
 2. **On the viewer** (Travel Laptop), select **Studio Mac** under **Paired and nearby devices**. Keep the default settings and click **Request access**. If the host is missing, [use an invitation](#connect-by-invitation).
 3. **On the viewer**, wait for the other computer to approve the request.
 4. **On the host**, check the name, operating system and IP address, then choose **Allow** or **Deny**. Allowing a device gives it control of this computer and lets it reconnect while hosting is enabled.
+
+| Viewer · Travel Laptop | Host · Studio Mac |
+| :---: | :---: |
+| ![Travel Laptop waiting for approval from Studio Mac](docs/screenshots/pairing-waiting.png) | ![Connection request showing the viewer name, platform and address with Deny and Allow buttons](docs/screenshots/approve.png) |
 
 Only approve connections you expect on a trusted network. The viewer supplies the name and operating system. PSH shows the IP address of the connection. For additional protection against impersonation during first pairing, [use an invitation](#connect-by-invitation) shared through a trusted channel.
 
@@ -107,13 +111,13 @@ Both sides of each modifier work independently. On a Windows viewer, PSH tempora
 
 ### Stream settings
 
-Click the gear on the session toolbar, change the settings and click **Apply**.
+Click the gear on the session toolbar. Changes take effect immediately. Click **Close** to return to the remote desktop. With native HEVC, the dialog shows the current resolution and frame rate. Reconnect to change those two settings.
 
 **Hide local cursor** is on by default. In both window modes, the local pointer disappears over the focused remote image and returns over the toolbar or when you leave the image. Turn this off if the host video omits the pointer, which can happen with a hardware cursor on Windows.
 
-<img src="docs/screenshots/stream-settings.png" width="448" alt="Stream settings with the Full, Compact and Hidden statistics selector and Shift+F8 shortcut">
+<img src="docs/screenshots/stream-settings.png" width="448" alt="Stream settings with live controls for video, clipboard, cursor and statistics, and a Close button">
 
-**Shift+F8** cycles through the same three modes. In the settings dialog it changes the selection until you click **Apply**.
+**Shift+F8** cycles through the three statistics modes, even while the settings dialog is open.
 
 | Stream statistics | What you see |
 | --- | --- |

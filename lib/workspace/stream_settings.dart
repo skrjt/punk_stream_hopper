@@ -14,10 +14,10 @@ import 'workspace_panel.dart';
 class StreamSettingsDialog extends StatefulWidget {
   const StreamSettingsDialog({required this.controller, super.key});
 
-  /// Target for confirmed settings.
+  /// Active viewer session.
   final DesktopController controller;
 
-  /// Presents a modal draft without applying changes on dismissal.
+  /// Shows live controls for the active stream.
   static Future<void> show(BuildContext context, DesktopController controller) => showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -28,51 +28,39 @@ class StreamSettingsDialog extends StatefulWidget {
   State<StreamSettingsDialog> createState() => _StreamSettingsDialogState();
 }
 
-/// Holds uncommitted viewer preferences.
+/// Keeps the video editor responsive while the host confirms a profile.
 class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
-  /// Draft video quality or null for automatic mode.
-  late StreamProfile? _profile = widget.controller.requestedStreamProfile;
+  /// Latest video selection waiting for confirmation.
+  StreamProfileSelection? _pending;
 
-  /// Whether the current resolution can be submitted.
-  bool _profileIsValid = true;
-
-  /// Draft overlay detail level.
-  late StreamStatisticsMode _statisticsMode = widget.controller.statisticsMode;
-
-  /// Draft permission to share clipboard text.
-  late bool _clipboardSyncEnabled = widget.controller.clipboardSyncEnabled;
-
-  /// Draft cursor preference for streams with a visible host pointer.
-  late bool _hideLocalCursor = widget.controller.hideLocalCursor;
-
-  /// Draft preference for reduced background quality.
-  late bool _reduceQualityWhenUnfocused = widget.controller.reduceQualityWhenUnfocused;
-
-  /// Whether the host is processing a quality request.
-  bool _isApplying = false;
+  /// Recreate the fields from the accepted profile after a rejection.
+  Key _editorKey = UniqueKey();
 
   /// Latest application failure shown in the dialog.
   String? _error;
 
+  DesktopController get _controller => widget.controller;
+
+  bool get _updating => _pending != null;
+
   /// Best available desktop geometry for fitting video.
-  StreamDesktopSize? get _desktopSize => widget.controller.actualDesktopSize ?? widget.controller.requestedDesktopSize;
+  StreamDesktopSize? get _desktopSize => _controller.actualDesktopSize ?? _controller.requestedDesktopSize;
 
   @override
   Widget build(BuildContext context) => Focus(
     autofocus: true,
     onKeyEvent: (_, event) {
-      if (_isApplying || SessionShortcut.match(event, fullscreen: false) != SessionShortcut.cycleStatistics) {
+      if (SessionShortcut.match(event, fullscreen: false) != SessionShortcut.cycleStatistics) {
         return KeyEventResult.ignored;
       }
-      setState(() => _statisticsMode = _statisticsMode.next);
+      _controller.setStatisticsMode(_controller.statisticsMode.next);
       return KeyEventResult.handled;
     },
-    child: _buildDialog(context),
+    child: ListenableBuilder(listenable: _controller, builder: (context, _) => _buildDialog(context)),
   );
 
-  /// Shows the draft values until the viewer applies or discards them.
   Widget _buildDialog(BuildContext context) => PopScope(
-    canPop: !_isApplying,
+    canPop: !_updating,
     child: AlertDialog(
       scrollable: true,
       title: Text(context.strings.streamSettings),
@@ -82,33 +70,37 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            StreamProfileFields(
-              initialProfile: _profile,
-              monitorFps: widget.controller.automaticStreamFps,
-              desktopSize: _desktopSize,
-              enabled: !_isApplying,
-              onChanged: (video) => setState(() {
-                _profileIsValid = video.isValid;
-                _profile = video.resolve(_desktopSize, monitorFps: widget.controller.automaticStreamFps);
-              }),
-            ),
+            if (_controller.fixedStreamProfile case final profile?)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('${profile.width} × ${profile.height} · ${profile.fps} FPS'),
+                subtitle: Text(context.strings.nativeResolution),
+              )
+            else
+              StreamProfileFields(
+                key: _editorKey,
+                initialProfile: _controller.requestedStreamProfile,
+                monitorFps: _controller.automaticStreamFps,
+                desktopSize: _desktopSize,
+                onChanged: (video) => unawaited(_selectProfile(video)),
+              ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(context.strings.syncClipboard),
-              value: _clipboardSyncEnabled,
-              onChanged: _isApplying ? null : (enabled) => setState(() => _clipboardSyncEnabled = enabled),
+              value: _controller.clipboardSyncEnabled,
+              onChanged: _controller.setClipboardSyncEnabled,
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(context.strings.hideLocalCursor),
-              value: _hideLocalCursor,
-              onChanged: _isApplying ? null : (enabled) => setState(() => _hideLocalCursor = enabled),
+              value: _controller.hideLocalCursor,
+              onChanged: _controller.setHideLocalCursor,
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(context.strings.reduceQuality),
-              value: _reduceQualityWhenUnfocused,
-              onChanged: _isApplying ? null : (enabled) => setState(() => _reduceQualityWhenUnfocused = enabled),
+              value: _controller.reduceQualityWhenUnfocused,
+              onChanged: _controller.setReduceQualityWhenUnfocused,
             ),
             const Divider(height: 24),
             _buildStatisticsSelector(context),
@@ -117,11 +109,8 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
         ),
       ),
       actions: [
-        TextButton(onPressed: _isApplying ? null : () => Navigator.of(context).pop(), child: Text(context.strings.cancel)),
-        FilledButton(
-          onPressed: _isApplying || !_profileIsValid ? null : () => unawaited(_apply()),
-          child: Text(_isApplying ? context.strings.applying : context.strings.apply),
-        ),
+        if (_updating) const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+        FilledButton(onPressed: _updating ? null : () => Navigator.of(context).pop(), child: Text(context.strings.close)),
       ],
     ),
   );
@@ -177,8 +166,8 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                 }),
               ),
           ],
-          selected: {_statisticsMode},
-          onSelectionChanged: _isApplying ? null : (modes) => setState(() => _statisticsMode = modes.single),
+          selected: {_controller.statisticsMode},
+          onSelectionChanged: (modes) => _controller.setStatisticsMode(modes.single),
         ),
       ],
     );
@@ -197,35 +186,36 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
     ),
   );
 
-  /// Commits local preferences after any requested quality change succeeds.
-  Future<void> _apply() async {
-    if (_isApplying || !_profileIsValid) return;
-    final controller = widget.controller;
+  /// Only the latest valid edit needs to follow an in-flight request.
+  Future<void> _selectProfile(StreamProfileSelection video) async {
+    if (_updating) {
+      _pending = video;
+      return;
+    }
     setState(() {
-      _isApplying = true;
+      _pending = video;
       _error = null;
     });
-    try {
-      if (_profile != controller.requestedStreamProfile) {
-        await controller.updateStreamProfile(_profile);
-      }
-      if (!mounted) return;
-      controller.setStatisticsMode(_statisticsMode);
-      controller.setClipboardSyncEnabled(_clipboardSyncEnabled);
-      controller.setHideLocalCursor(_hideLocalCursor);
-      controller.setReduceQualityWhenUnfocused(_reduceQualityWhenUnfocused);
-      Navigator.of(context).pop();
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _isApplying = false;
+    while (_pending!.isValid) {
+      final selection = _pending!;
+      final profile = selection.resolve(_desktopSize, monitorFps: _controller.automaticStreamFps);
+      if (profile == _controller.requestedStreamProfile) break;
+      try {
+        await _controller.updateStreamProfile(profile);
+      } catch (error) {
+        if (!mounted) return;
+        if (_pending != selection) continue;
+        _editorKey = UniqueKey();
         _error = switch (error) {
           FixedResolutionError() => context.strings.nativeResolution,
           StateError() => context.strings.qualityRejected,
           TimeoutException() => context.strings.settingsTimeout,
           _ => context.strings.settingsFailure,
         };
-      });
+      }
+      if (!mounted) return;
+      if (_pending == selection) break;
     }
+    setState(() => _pending = null);
   }
 }

@@ -438,8 +438,11 @@ final class MediaDesktopClientSession implements StreamingSession {
   Future<StreamProfile> updateStreamProfile(StreamProfile profile) => _media.updateStreamProfile(profile);
 
   @override
+  StreamProfile? get fixedStreamProfile => _media.nativeProfile;
+
+  @override
   StreamProfile encodingProfile(StreamProfile? quality) {
-    if (_media.nativeProfile case final profile?) return profile;
+    if (fixedStreamProfile case final profile?) return profile;
     final target = StreamGeometry.viewerEncoding(quality, requestedDesktopSize) ?? automaticStreamQuality;
     return target.fps <= 60 ? target : (width: target.width, height: target.height, fps: 60);
   }

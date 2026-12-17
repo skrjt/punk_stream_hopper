@@ -145,6 +145,9 @@ abstract class DesktopController extends ChangeNotifier {
   /// Automatic FPS cap, absent in manual mode.
   int? get automaticFrameRateLimit => null;
 
+  /// Video settings locked for the lifetime of the current connection.
+  StreamProfile? get fixedStreamProfile => null;
+
   /// Preferred quality or null for automatic adjustment.
   StreamProfile? get requestedStreamProfile => null;
 

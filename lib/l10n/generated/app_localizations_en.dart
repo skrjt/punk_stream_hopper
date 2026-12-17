@@ -440,12 +440,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get temporaryTrustShort => 'Trust lasts until you quit PSH';
 
   @override
-  String get applying => 'Applying…';
-
-  @override
-  String get apply => 'Apply';
-
-  @override
   String get settingsTimeout => 'The host did not respond to the quality change request.';
 
   @override
@@ -574,7 +568,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get highFrameRate => 'Rates above 60 FPS require native HEVC.';
 
   @override
-  String get nativeResolution => 'Set the native HEVC resolution when connecting.';
+  String get nativeResolution => 'Reconnect to change the resolution or frame rate for native HEVC.';
 
   @override
   String get languageName => 'English';

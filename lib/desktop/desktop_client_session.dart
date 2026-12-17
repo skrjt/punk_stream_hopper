@@ -25,6 +25,9 @@ abstract interface class StreamingSession implements DesktopClientSession {
   /// Geometry reported by the host, when available.
   StreamDesktopSize? get actualDesktopSize;
 
+  /// Negotiated video settings when the transport requires a reconnect to change them.
+  StreamProfile? get fixedStreamProfile;
+
   /// Fits the requested quality to the negotiated desktop.
   StreamProfile encodingProfile(StreamProfile? quality);
 

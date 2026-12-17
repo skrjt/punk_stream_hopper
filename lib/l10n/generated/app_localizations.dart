@@ -851,18 +851,6 @@ abstract class AppLocalizations {
   /// **'Trust lasts until you quit PSH'**
   String get temporaryTrustShort;
 
-  /// No description provided for @applying.
-  ///
-  /// In en, this message translates to:
-  /// **'Applying…'**
-  String get applying;
-
-  /// No description provided for @apply.
-  ///
-  /// In en, this message translates to:
-  /// **'Apply'**
-  String get apply;
-
   /// No description provided for @settingsTimeout.
   ///
   /// In en, this message translates to:
@@ -1094,7 +1082,7 @@ abstract class AppLocalizations {
   /// No description provided for @nativeResolution.
   ///
   /// In en, this message translates to:
-  /// **'Set the native HEVC resolution when connecting.'**
+  /// **'Reconnect to change the resolution or frame rate for native HEVC.'**
   String get nativeResolution;
 
   /// No description provided for @languageName.

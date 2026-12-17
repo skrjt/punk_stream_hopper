@@ -272,8 +272,6 @@
     }
   },
   "temporaryTrustShort": "Trust lasts until you quit PSH",
-  "applying": "Applying…",
-  "apply": "Apply",
   "settingsTimeout": "The host did not respond to the quality change request.",
   "settingsFailure": "Could not change stream quality.",
   "language": "Language",
@@ -312,7 +310,7 @@
   "unsupportedMode": "This connection mode is unavailable on this platform.",
   "qualityRejected": "The host could not apply the video settings. Try changing them when reconnecting.",
   "highFrameRate": "Rates above 60 FPS require native HEVC.",
-  "nativeResolution": "Set the native HEVC resolution when connecting.",
+  "nativeResolution": "Reconnect to change the resolution or frame rate for native HEVC.",
   "@delivery": {
     "placeholders": {
       "value": {

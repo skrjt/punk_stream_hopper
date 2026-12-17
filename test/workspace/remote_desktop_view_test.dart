@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +38,9 @@ class _FullscreenDesktop extends DesktopController {
 
   @override
   bool backgroundQualityRequested = true;
+
+  @override
+  StreamProfile? fixedStreamProfile;
 
   @override
   StreamProfile? requestedStreamProfile;
@@ -109,8 +114,15 @@ class _FullscreenDesktop extends DesktopController {
     ),
   );
 
+  final requests = <StreamProfile?>[];
+  Completer<void>? reply;
+
   @override
   Future<void> updateStreamProfile(StreamProfile? profile) async {
+    requests.add(profile);
+    final waiting = reply;
+    reply = null;
+    await waiting?.future;
     requestedStreamProfile = profile;
   }
 
@@ -186,7 +198,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(cursor(), isNot(SystemMouseCursors.none));
       await tester.tap(find.text('Hide local cursor'));
-      await tester.tap(find.text('Apply'));
+      expect(controller.hideLocalCursor, isFalse);
+      await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
       await mouse.down(center);
       await mouse.up();
@@ -415,7 +428,7 @@ void main() {
       expect(find.text(lookupAppLocalizations(const Locale('en')).fullscreenFailed), findsOneWidget);
     });
 
-    testWidgets('Windowed statistics change immediately in the session and stay provisional in settings', (tester) async {
+    testWidgets('Windowed statistics change immediately in the session including inside settings', (tester) async {
       final controller = _FullscreenDesktop(isFullscreen: false);
       addTearDown(controller.dispose);
       controller.streamDiagnostics.value = _FullscreenDesktop.sample(roundTripMs: 4.2);
@@ -439,9 +452,92 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await tester.pumpAndSettle();
       expect(tester.widget<SegmentedButton<StreamStatisticsMode>>(selector).selected, {StreamStatisticsMode.hidden});
-      await tester.tap(find.text(strings.cancel));
+      expect(controller.statisticsMode, StreamStatisticsMode.hidden);
+      await tester.tap(find.text(strings.close));
       await tester.pumpAndSettle();
-      expect(controller.statisticsMode, StreamStatisticsMode.compact);
+      expect(controller.statisticsMode, StreamStatisticsMode.hidden);
+    });
+
+    testWidgets('Fixed HEVC quality stays visible while local settings remain editable', (tester) async {
+      final controller = _FullscreenDesktop(isFullscreen: false)..fixedStreamProfile = (width: 2560, height: 1440, fps: 144);
+      addTearDown(controller.dispose);
+      await controller.showSession(tester);
+      await tester.tap(find.byTooltip('Stream settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('2560 × 1440 · 144 FPS'), findsOneWidget);
+      expect(find.text(lookupAppLocalizations(const Locale('en')).nativeResolution), findsOneWidget);
+      expect(find.byKey(const ValueKey('streamVideoResolution')), findsNothing);
+      await tester.tap(find.text('Sync clipboard'));
+      expect(controller.clipboardSyncEnabled, isFalse);
+      expect(controller.requests, isEmpty);
+    });
+
+    testWidgets('Sends only the latest pending profile and applies switches while waiting', (tester) async {
+      final controller = _FullscreenDesktop(isFullscreen: false);
+      addTearDown(controller.dispose);
+      final reply = controller.reply = Completer<void>();
+      await controller.showSession(tester);
+      await tester.tap(find.byTooltip('Stream settings'));
+      await tester.pumpAndSettle();
+
+      Future<void> choose(String field, String choice) async {
+        await tester.tap(find.byKey(ValueKey(field)));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.tap(find.text(choice).last);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump();
+      }
+
+      await choose('streamVideoResolution', '2560x1440');
+      await tester.tap(find.text('Sync clipboard'));
+      expect(controller.clipboardSyncEnabled, isFalse);
+      await choose('streamVideoFrameRate', '30 FPS');
+      await choose('streamVideoResolution', '1920x1080');
+      expect(controller.requests, [(width: 2560, height: 1440, fps: 60)]);
+      reply.complete();
+      await tester.pumpAndSettle();
+      expect(controller.requests, [(width: 2560, height: 1440, fps: 60), (width: 1920, height: 1080, fps: 30)]);
+      expect(controller.requestedStreamProfile, controller.requests.last);
+    });
+
+    testWidgets('Rejected profile restores the accepted resolution and keeps other settings', (tester) async {
+      const accepted = (width: 1920, height: 1080, fps: 60);
+      final controller = _FullscreenDesktop(isFullscreen: false)..requestedStreamProfile = accepted;
+      addTearDown(controller.dispose);
+      final reply = controller.reply = Completer<void>();
+      await controller.showSession(tester);
+      await tester.tap(find.byTooltip('Stream settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hide local cursor'));
+      await tester.tap(find.text('Resolution'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2560x1440').last);
+      await tester.pump();
+      reply.completeError(StateError('rejected'));
+      await tester.pumpAndSettle();
+      expect(controller.requestedStreamProfile, accepted);
+      expect(find.text('1920x1080').hitTestable(), findsOneWidget);
+      expect(find.text(lookupAppLocalizations(const Locale('en')).qualityRejected), findsOneWidget);
+      expect(controller.hideLocalCursor, isFalse);
+    });
+
+    testWidgets('Invalid custom dimensions are not sent and do not prevent closing', (tester) async {
+      final controller = _FullscreenDesktop(isFullscreen: false)..requestedStreamProfile = (width: 1600, height: 900, fps: 60);
+      addTearDown(controller.dispose);
+      await controller.showSession(tester);
+      await tester.tap(find.byTooltip('Stream settings'));
+      await tester.pumpAndSettle();
+      final width = find.byKey(const ValueKey('videoResolutionWidth'));
+      await tester.enterText(width, '1800');
+      await tester.pumpAndSettle();
+      await tester.enterText(width, '');
+      await tester.pumpAndSettle();
+      expect(controller.requests, [(width: 1800, height: 900, fps: 60)]);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stream settings'), findsNothing);
     });
 
     testWidgets('Shows measurements and changes quality from stream settings', (tester) async {
@@ -479,13 +575,16 @@ void main() {
       await tester.tap(find.text('Hidden'));
       await tester.tap(find.text('Reduce quality when unfocused'));
       await tester.tap(find.text('Sync clipboard'));
-      await tester.tap(find.text('Apply'));
+      expect(find.text('Apply'), findsNothing);
       await tester.pumpAndSettle();
 
       expect(controller.requestedStreamProfile, (width: 2560, height: 1440, fps: 60));
       expect(controller.statisticsMode, StreamStatisticsMode.hidden);
       expect(controller.reduceQualityWhenUnfocused, isFalse);
       expect(controller.clipboardSyncEnabled, isFalse);
+      expect(find.text('Stream settings'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
       expect(find.text('Stream settings'), findsNothing);
       expect(measurements, findsNothing);
       expect(latency, findsNothing);

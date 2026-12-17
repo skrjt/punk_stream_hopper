@@ -439,12 +439,6 @@ class AppLocalizationsRu extends AppLocalizations {
   String get temporaryTrustShort => 'Доверие действует до закрытия PSH';
 
   @override
-  String get applying => 'Применение…';
-
-  @override
-  String get apply => 'Применить';
-
-  @override
   String get settingsTimeout => 'Хост не ответил на запрос изменения качества.';
 
   @override
@@ -574,7 +568,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get highFrameRate => 'Для частоты выше 60 FPS нужен нативный HEVC';
 
   @override
-  String get nativeResolution => 'Разрешение нативного HEVC задаётся при подключении.';
+  String get nativeResolution => 'Чтобы изменить разрешение или частоту кадров при нативном HEVC, подключитесь заново.';
 
   @override
   String get languageName => 'Русский';

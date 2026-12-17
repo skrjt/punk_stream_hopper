@@ -240,6 +240,9 @@ final class DesktopSessionController extends DesktopController {
   int? get automaticFrameRateLimit => _quality?.automaticLimit;
 
   @override
+  StreamProfile? get fixedStreamProfile => _viewer?.fixedStreamProfile;
+
+  @override
   StreamProfile? get requestedStreamProfile => _quality == null ? _lastProfile : _quality?.profile;
 
   @override
