@@ -22,6 +22,18 @@ void main() {
       expect(directory.deviceIdFor(endpoint, now), replacement);
     });
 
+    test('Platform metadata follows the announcement and expires with it', () {
+      final directory = LanDirectory();
+      const host = '192.168.1.12';
+      const endpoint = '$host:4545';
+      for (final tag in ['windows', 'macos', 'linux', 'made-up', null]) {
+        directory.observe(LanDirectory.announce('Desk', 4545, platform: tag), host, now);
+        expect(directory.platformFor(endpoint, now), tag == 'made-up' ? isNull : tag);
+      }
+      directory.observe(LanDirectory.announce('Desk', 4545, platform: 'linux'), host, now);
+      expect(directory.platformFor(endpoint, now.add(const Duration(seconds: 10))), isNull);
+    });
+
     test('Shows sender name and address without the invitation key', () {
       final directory = LanDirectory();
 

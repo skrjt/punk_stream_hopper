@@ -29,7 +29,7 @@ typedef NativeHevcFrame = ({int sequence, int timestampUs, bool keyFrame, Uint8L
 final class NativeHevcFrameBuffer {
   NativeHevcFrameBuffer(int fps, {int Function()? nowUs, bool allowSmallBursts = false})
     : _capacity = (fps / 12).ceil().clamp(_normalCapacity, 10),
-      _allowSmallBursts = allowSmallBursts && fps == 120,
+      _allowSmallBursts = allowSmallBursts && fps >= 120,
       _clock = nowUs ?? _monotonicClock();
 
   /// Steady-state queue depth for dependent frames.

@@ -1,6 +1,6 @@
 {
   "@@locale": "en",
-  "renewTrust": "Confirm trust for this computer again.",
+  "renewTrust": "Could not verify the pairing. If you recognize this computer, forget it and pair again.",
   "connectFailed": "Could not connect",
   "hostingFailed": "Could not enable incoming connections",
   "close": "Close",
@@ -19,6 +19,13 @@
   "selectDevice": "Select a computer to connect. PSH will try to wake it if it’s offline.",
   "noDevices": "No devices yet",
   "enableHostingHint": "Enable incoming connections on the other computer.",
+  "forgetDevice": "Forget {name}",
+  "@forgetDevice": {"placeholders": {"name": {"type": "String"}}},
+  "forgetDeviceTitle": "Forget {name}?",
+  "@forgetDeviceTitle": {"placeholders": {"name": {"type": "String"}}},
+  "forgetDeviceMessage": "This computer will remove the pairing and saved wake address. If this device is connected, its session will end. You’ll need to pair again next time.",
+  "forget": "Forget",
+  "forgetFailed": "Could not remove the pairing. Check access to secure storage and try again.",
   "deviceOptions": "Connection settings for {name}",
   "@deviceOptions": {
     "placeholders": {
@@ -48,37 +55,25 @@
   "copied": "Invitation copied",
   "copyManually": "Select and copy the code manually",
   "connectionRequest": "Connection request",
-  "requestAccessFrom": "{name} is requesting access to this computer.",
-  "@requestAccessFrom": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "enterCode": "Enter the code shown on the other computer.",
-  "pairingCode": "Pairing code",
-  "codeMismatch": "The code does not match",
+  "unknownPlatform": "Unknown platform",
+  "approvalAccess": "Allow this device to view and control your screen? It can reconnect without approval while hosting is on.",
+  "approvalHint": "The device reports its own name and platform. Check its IP address and only allow requests you expect.",
   "deny": "Deny",
   "allow": "Allow",
   "automatic": "Auto",
   "connectToComputer": "Connect to a computer",
   "pairComputer": "Pair with a computer",
   "cancel": "Cancel",
-  "confirm": "Confirm",
   "connecting": "Connecting…",
   "connect": "Connect",
   "requestAccess": "Request access",
   "enterOnOther": "Enter this code on the other computer.",
   "waitingApproval": "Waiting for approval on the other computer.",
-  "confirmPairing": "Confirm pairing on this computer.",
   "pasteCode": "Paste the one-time code from the computer accepting connections.",
   "connectionCode": "Connection code",
   "address": "IPv4 address (optional)",
   "addressHint": "Leave blank to use the address in the code.",
-  "pairOnOther": "Enter the pairing code on the other computer.",
-  "lanOnly": "Local network only",
-  "lanOnlyHint": "Exclude VPN addresses when selecting a WebRTC route.",
+  "pairOnOther": "The other computer will ask for approval.",
   "keyboardHint": "Click the remote desktop to control it. Click outside it to stop. Exit full screen with Shift+Esc or the top toolbar.",
   "remoteDesktop": "Remote desktop",
   "streamSettings": "Stream settings",
@@ -156,7 +151,7 @@
     }
   },
   "backgroundMode": "Background · up to 15 FPS",
-  "autoLimit": "Auto · up to {value} FPS",
+  "autoLimit": "Auto · {value} FPS",
   "@autoLimit": {
     "placeholders": {
       "value": {
@@ -255,7 +250,6 @@
   "showToolbar": "Show session controls",
   "waitingVideo": "Waiting for video…",
   "customResolution": "Custom resolution",
-  "matchRefresh": "Match monitor refresh rate",
   "desktopResolution": "Desktop resolution",
   "matchMonitor": "Match this monitor",
   "invalidDesktop": "Enter even dimensions of at least 320 × 240. Each side can be up to 7680 pixels, with up to 8,294,400 pixels in total.",
@@ -317,7 +311,7 @@
   "invalidRoute": "Check the host LAN address and allow local traffic in the VPN settings.",
   "unsupportedMode": "This connection mode is unavailable on this platform.",
   "qualityRejected": "The host could not apply the video settings. Try changing them when reconnecting.",
-  "highFrameRate": "90 or 120 FPS requires native HEVC.",
+  "highFrameRate": "Rates above 60 FPS require native HEVC.",
   "nativeResolution": "Set the native HEVC resolution when connecting.",
   "@delivery": {
     "placeholders": {

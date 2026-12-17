@@ -149,6 +149,8 @@ final class LanDiscovery {
   /// Returns the advertised identity for a visible endpoint.
   String? deviceIdFor(String address) => _directory.deviceIdFor(address, DateTime.now());
 
+  String? platformFor(String address) => _directory.platformFor(address, DateTime.now());
+
   /// Sends a single local wake packet. Delivery cannot confirm the host woke up.
   static Future<bool> wake(WakeOnLan target) async {
     final interface = await LanInterfaces.preferred();
@@ -169,7 +171,7 @@ final class LanDiscovery {
       address: address,
       port: port,
       presence: presence,
-      packet: LanDirectory.announce(name, port, presence: presence, deviceId: deviceId),
+      packet: LanDirectory.announce(name, port, presence: presence, deviceId: deviceId, platform: Platform.operatingSystem),
     );
     _refresh();
   }

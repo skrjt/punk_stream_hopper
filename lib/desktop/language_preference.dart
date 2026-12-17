@@ -2,20 +2,15 @@ import 'dart:io';
 
 import 'package:synchronized/synchronized.dart';
 
+import 'user_data_directory.dart';
+
 /// Stores the interface language in the current user's application data.
 final class LanguagePreference {
   LanguagePreference(this._file);
 
   factory LanguagePreference.forUser() {
-    final environment = Platform.environment;
-    final home = environment['HOME'];
-    final directory = switch (Platform.operatingSystem) {
-      'windows' => environment['LOCALAPPDATA'],
-      'macos' when home != null => '$home/Library/Application Support',
-      'linux' => environment['XDG_CONFIG_HOME'] ?? (home == null ? null : '$home/.config'),
-      _ => null,
-    };
-    return LanguagePreference(directory == null || directory.isEmpty ? null : File('$directory/PSH/language'));
+    final directory = userDataDirectory();
+    return LanguagePreference(directory == null ? null : File.fromUri(directory.uri.resolve('language')));
   }
 
   /// Optional per-user setting, independent of pairing credentials.

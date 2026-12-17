@@ -32,11 +32,18 @@ class HostingPanel extends StatelessWidget {
     title: context.strings.allowConnections,
     subtitle: isHosting ? context.strings.confirmRequests : context.strings.enableRequests,
     children: [
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        value: isHosting,
-        onChanged: isBusy ? null : (_) => onToggleHosting(),
-        title: Text(isHosting ? context.strings.stopHosting : context.strings.startHosting),
+      WorkspaceTile(
+        accent: isHosting ? const Color(0xFF63DEAC) : Theme.of(context).colorScheme.primary,
+        child: SwitchListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+          value: isHosting,
+          activeTrackColor: const Color(0xFF63DEAC),
+          onChanged: isBusy ? null : (_) => onToggleHosting(),
+          title: Text(
+            isHosting ? context.strings.stopHosting : context.strings.startHosting,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
       ),
       if (isHosting) ...[
         if (defaultTargetPlatform == TargetPlatform.macOS) ...[

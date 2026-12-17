@@ -39,12 +39,12 @@ struct Options {
     auto* source = fl_value_lookup_string(args, "sourceId");
     width = integer("width", 7680);
     height = integer("height", 7680);
-    fps = integer("fps", 120);
+    fps = integer("fps", 240);
     bitrate = integer("bitrate", 100000000);
     return source && fl_value_get_type(source) == FL_VALUE_TYPE_STRING &&
            *fl_value_get_string(source) && width >= 16 && height >= 16 &&
            !(width % 2 || height % 2) && width * height <= 3840 * 2160 &&
-           ((fps >= 1 && fps <= 60) || fps == 90 || fps == 120) && bitrate >= 1000;
+           fps >= 1 && bitrate >= 1000;
   }
 };
 
@@ -297,7 +297,7 @@ struct Session {
   void Run(GTask* task) {
     Encoder encoder;
     if (!packet || !encoder.Open(options)) return;
-    const auto interval = G_USEC_PER_SEC / options.fps;
+    const auto interval = (G_USEC_PER_SEC + options.fps - 1) / options.fps;
     auto next = g_get_monotonic_time();
     while (!cancelled) {
       const auto now = g_get_monotonic_time();
@@ -306,7 +306,7 @@ struct Session {
         continue;
       }
       // Skip missed capture slots to keep the stream current.
-      next = std::max(next + interval, now);
+      next = (now - next >= interval ? now : next) + interval;
       if (!encoder.Submit(force_keyframe.exchange(false))) return;
       while (!cancelled) {
         const int result = encoder.Receive();

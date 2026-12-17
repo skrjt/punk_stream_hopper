@@ -5,7 +5,7 @@ final class MediaRouteException extends FormatException {
 
 /// The requested frame rate requires a different video transport.
 final class HighFrameRateException extends FormatException {
-  const HighFrameRateException() : super('90 or 120 FPS requires native HEVC.');
+  const HighFrameRateException() : super('Rates above 60 FPS require native HEVC.');
 }
 
 /// Native video resolution is fixed for the duration of a connection.

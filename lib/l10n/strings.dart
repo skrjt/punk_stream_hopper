@@ -18,6 +18,12 @@ extension WorkspaceStrings on BuildContext {
 
 /// Localized feedback for session events and known failure causes.
 extension DesktopFeedback on DesktopStatus {
+  /// Only an expired approval ends the dialog automatically on failure.
+  bool get isApprovalTimeout => switch (error) {
+    LanPairingException(status: HttpStatus.requestTimeout) => true,
+    _ => false,
+  };
+
   /// Keeps technical diagnostics and untrusted peer messages out of the UI.
   String describe(AppLocalizations strings) {
     final action = switch (event) {
@@ -32,6 +38,7 @@ extension DesktopFeedback on DesktopStatus {
       DesktopEvent.sessionEnded => strings.sessionEnded,
       DesktopEvent.discoveryFailed => strings.discoveryFailed,
       DesktopEvent.renewTrust => strings.renewTrust,
+      DesktopEvent.forgetFailed => strings.forgetFailed,
       DesktopEvent.commandFailed => strings.commandFailed,
     };
     return switch (error) {
@@ -52,6 +59,7 @@ extension DesktopFeedback on DesktopStatus {
         HttpStatus.notImplemented => strings.displayUnsupported,
         _ => strings.negotiationFailed(status),
       },
+      LanPairingException(savedPairingRejected: true) => strings.renewTrust,
       LanPairingException(:final status) => switch (status) {
         HttpStatus.notFound => strings.updateHost,
         HttpStatus.conflict => strings.hostBusy,

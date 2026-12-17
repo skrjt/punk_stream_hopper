@@ -16,7 +16,7 @@ final class _LanHostSession implements HostSession {
   /// Notifies observers after issuing a fresh invitation.
   final VoidCallback? _onInvitationChanged;
 
-  /// Public installation identity for discovery.
+  /// Public device identity for discovery.
   final String? _deviceId;
 
   /// Serializes peer setup and teardown.
@@ -30,6 +30,9 @@ final class _LanHostSession implements HostSession {
 
   /// Lifetime of the pinned display observation.
   StreamSubscription<void>? _targetChanges;
+
+  /// Revoked peers must not use a ticket acquired before removal.
+  StreamSubscription<String>? _revocations;
 
   /// Media bound to the current viewer display.
   MediaHostSession? _active;
@@ -55,16 +58,23 @@ final class _LanHostSession implements HostSession {
   Future<void> close() => _closing ??= _close();
 
   /// Ends the peer session if the target becomes unavailable.
-  void watchTarget(Stream<void>? events) {
+  void watchTarget(Stream<void>? events, Stream<String>? revocations) {
+    _revocations = revocations?.listen((id) {
+      if (signaling.revokeViewer(id)) _connectionLost();
+    });
     _targetChanges = events?.listen((_) => _connectionLost(), onError: (Object error, StackTrace stack) => _connectionLost());
   }
 
   /// Withdraws the endpoint and waits for input and capture cleanup.
   Future<void> _close() async {
     _acceptInput = false;
-    _discovery?.stopAdvertising();
     try {
-      await Future.wait([signaling.close(), if (_targetChanges case final changes?) changes.cancel()]);
+      _discovery?.stopAdvertising();
+      await Future.wait([
+        signaling.close(),
+        if (_targetChanges case final changes?) changes.cancel(),
+        if (_revocations case final subscription?) subscription.cancel(),
+      ]);
     } finally {
       await _lifecycle.synchronized(() async {
         try {

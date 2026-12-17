@@ -28,6 +28,9 @@ const StreamProfile automaticStreamProfile = (width: 3840, height: 2160, fps: 60
 /// Default video bounds for automatic quality.
 const StreamProfile automaticStreamQuality = (width: 2560, height: 1440, fps: 60);
 
+/// Shared upper bound for capture, decoding and the signed stream profile.
+const maxStreamFrameRate = 240;
+
 /// Maximum width or height in pixels.
 const maxStreamDimension = 7680;
 
@@ -41,7 +44,7 @@ abstract final class StreamGeometry {
 
   /// Checks the supported frame rates and image dimensions.
   static bool isValidProfile(StreamProfile profile) =>
-      profile.fps >= 1 && (profile.fps <= 60 || profile.fps == 90 || profile.fps == 120) && fits(profile.width, profile.height);
+      profile.fps >= 1 && profile.fps <= maxStreamFrameRate && fits(profile.width, profile.height);
 
   /// Checks alignment, per-axis limits and the total pixel budget.
   static bool fits(int width, int height) =>

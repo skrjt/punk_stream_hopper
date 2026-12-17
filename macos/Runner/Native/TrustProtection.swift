@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Protects installation trust records using a scoped Keychain key.
+/// Protects device trust records using a scoped Keychain key.
 enum TrustProtection {
   /// Errors produced by trust storage and authentication.
   enum Failure: Error {
@@ -34,7 +34,7 @@ enum TrustProtection {
   /// Nonce and tag overhead in bytes.
   private static let sealedOverhead = 12 + 16
 
-  /// Seals a record and binds it to the installation scope.
+  /// Seals a record and binds it to the supplied scope.
   static func protect(scope: String, data: Data) throws -> Data {
     guard data.count <= maxStateBytes else { throw Failure.invalidInput }
     let binding = try binding(scope: scope)
@@ -83,7 +83,7 @@ enum TrustProtection {
       item[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
       let status = SecItemAdd(item as CFDictionary, nil)
       if status == errSecDuplicateItem {
-        // Another instance of this installation may have created the key.
+        // Another instance of PSH may have created the key.
         return try loadKey(identity: identity)
       }
       guard status == errSecSuccess else { throw Failure.keychain(status) }

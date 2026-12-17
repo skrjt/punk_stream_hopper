@@ -6,8 +6,8 @@ export 'stream_profile.dart';
 /// Device advertising an endpoint on the local network.
 typedef DiscoveredPeer = ({String name, String address});
 
-/// Identity and confirmation code awaiting approval on the host.
-typedef PairingRequest = ({String name, String code});
+/// Host approval prompt. The socket supplies the address, the peer its name and OS.
+typedef PairingRequest = ({String name, String? platform, String address, Future<void> ended});
 
 /// Minimum platform capabilities for direct connections.
 abstract interface class RemoteDesktopPlatform<T extends ClientSession> {

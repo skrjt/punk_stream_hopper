@@ -20,7 +20,7 @@ Choose a computer from **Devices** to [pair the two computers](#connect-two-comp
 
 ## Install
 
-Use the **same version** of PSH on both computers. If you have the source code, [build the archive](#build-and-package) for each operating system first. The build puts it in `dist/`.
+Download the **same version** of PSH for both computers from [GitHub Releases](https://github.com/skrjt/punk_stream_hopper/releases) or [build the archives](#build-and-package) locally.
 
 | System | Open PSH | Before sharing your screen |
 | --- | --- | --- |
@@ -36,14 +36,14 @@ Open PSH on both computers and keep the host unlocked for pairing.
 
 1. **On the host** (Studio Mac), turn on **Start hosting**. The viewer can connect with hosting turned off.
 2. **On the viewer** (Travel Laptop), select **Studio Mac** under **Paired and nearby devices**. Keep the default settings and click **Request access**. If the host is missing, [use an invitation](#connect-by-invitation).
-3. **On the viewer**, note the six-digit code and click **Confirm**.
-4. **On the host**, check the requesting computer's name. Enter the code from the viewer in **Pairing code** and click **Allow**. Choose **Deny** for an unexpected request.
+3. **On the viewer**, wait for the other computer to approve the request.
+4. **On the host**, check the name, operating system and IP address, then choose **Allow** or **Deny**. Allowing a device gives it control of this computer and lets it reconnect while hosting is enabled.
 
-| Viewer · Read the code | Host · Enter the same code |
-| --- | --- |
-| ![Travel Laptop displays an example pairing code and the Confirm button](docs/screenshots/pairing-code.png) | ![Studio Mac shows the request from Travel Laptop with the matching code and Allow button](docs/screenshots/approve.png) |
+Only approve connections you expect on a trusted network. The viewer supplies the name and operating system. PSH shows the IP address of the connection. For additional protection against impersonation during first pairing, [use an invitation](#connect-by-invitation) shared through a trusted channel.
 
 **Next time**, click the trusted computer to reconnect while it accepts connections. Use the gear beside its name to change desktop resolution or video settings before connecting. To stop accepting connections, turn off hosting on the host.
+
+To forget a device, click the trash icon next to its name and confirm. This removes its pairing key and saved wake address on this computer. Removing a connected viewer on the host ends its session. A nearby host can still appear in discovery. If the other computer still remembers the old pairing, forget it there too before pairing again.
 
 ### Leave a signed-in Mac available
 
@@ -54,7 +54,7 @@ Open PSH on both computers and keep the host unlocked for pairing.
 
 If the Mac has no main display during setup, PSH prepares a 1920 × 1080 virtual primary at 60 Hz. A connection can reuse that display or request a different size and refresh rate. PSH releases the virtual display on disconnect.
 
-> **Use only a trusted network.** Both modes prefer unencrypted `TCP-DIRECT` video when supported, even on the lock screen. Otherwise video uses encrypted WebRTC. Keyboard and pointer events always use WebRTC.
+> **Use only a trusted network.** PSH prefers unencrypted `TCP-DIRECT` video when supported, even on the lock screen. Otherwise video uses encrypted WebRTC. Keyboard and pointer events always use WebRTC.
 
 ### Reconnect to a sleeping Mac
 
@@ -70,7 +70,7 @@ If only the display is asleep, the Mac requests a display wake before capture. T
 
 1. On the host, choose **Show invitation → Copy invitation**. Transfer the one-time invitation privately to the viewer.
 2. On the viewer, click **Add computer** and paste the full invitation into **Connection code**. Leave **IPv4 address** blank unless you need to use a different network adapter on the host.
-3. Click **Connect**. If PSH asks for confirmation, follow steps 3 and 4 above. The six-digit pairing code appears on the viewer.
+3. Click **Connect**. Approve the request on the host. Older hosts may still ask for the code displayed by the viewer.
 
 ## Session controls
 
@@ -133,18 +133,20 @@ Click the gear on the session toolbar, change the settings and click **Apply**.
 | The invitation was already used | Stop hosting, start it again and copy the new invitation. |
 | The Mac shares video but ignores input | Check **Accessibility** in [Mac permissions](#mac-permissions). |
 | Linux reports an audio server error | Start PulseAudio or PipeWire Pulse. WebRTC needs it even for video-only sessions. |
-| PSH asks to pair again after a restart | Linux keeps trust in memory. On Windows and macOS, check that the app folder is writable and secure storage is available. Reinstalling resets trust. |
+| PSH asks to pair again after a restart | Use the same OS account and check that its profile is writable and secure storage is unlocked. On Linux, check that `secret-tool` is installed. |
 
 <details>
 <summary>How PSH stores trust and language preferences</summary>
 
-On Windows and macOS, PSH stores trusted devices in an encrypted file under `.punk-stream-hopper` next to the app. macOS stores the AES-GCM key in Keychain. Windows uses DPAPI for the current user. If the installation folder is read-only or system protection is unavailable, trust lasts until the app closes. PSH saves the language for the current OS user when storage is writable.
+PSH generates a random 128-bit device ID for each OS account on a computer. The ID, pairing keys and wake addresses survive app updates and moves. PSH encrypts them in `PSH/devices/trust.json` under Local AppData on Windows, Application Support on macOS and the XDG configuration directory on Linux. Windows uses DPAPI. macOS and Linux protect the AES-GCM key with Keychain and Secret Service respectively. If secure storage is unavailable, new pairings last until PSH exits. Language preferences remain separate.
+
+When updating from an older Windows or macOS build, launch the new version in the old location first. Keep the executable or app bundle name and the hidden `.punk-stream-hopper` folder next to it. PSH imports encrypted version 2 pairings once, when it creates the account file. Earlier Linux builds kept pairings in memory only.
 
 </details>
 
 ### Linux desktops
 
-Use an X11 session with one monitor and the XTest extension to share a Linux desktop. PSH captures the existing screen and maps remote input to its dimensions. On Wayland, use PSH as a viewer. Linux keeps trusted peers in memory until PSH exits. Pair again after a restart.
+Use an X11 session with one monitor and the XTest extension to share a Linux desktop. PSH captures the existing screen and maps remote input to its dimensions. On Wayland, use PSH as a viewer. To save pairings between launches, install `secret-tool` and unlock the desktop Secret Service keyring.
 
 WebRTC requires a running PulseAudio or PipeWire Pulse server even for video-only sessions.
 
@@ -156,7 +158,7 @@ On Ubuntu 24.04, install the build dependencies with the following command.
 ```sh
 sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-13-dev \
   libx11-dev libxtst-dev libpulse-dev libavcodec-dev libavutil-dev libswscale-dev \
-  libxcb1-dev libxcb-shm0-dev libxfixes-dev libxext-dev libyuv-dev
+  libxcb1-dev libxcb-shm0-dev libxfixes-dev libxext-dev libyuv-dev libsecret-tools
 ```
 
 Installing libyuv before configuring the build accelerates scaling and color conversion. Without it PSH uses FFmpeg. For the Ubuntu 24.04 release with libyuv, install the runtime dependencies on a desktop with a Pulse server.
@@ -185,20 +187,20 @@ macOS ties permissions to the app signature. Debug, Profile and Release have sep
 
 The desktop size and scale determine window layout and text size. Video resolution, frame rate and bitrate determine how that desktop reaches the viewer. Lowering stream quality leaves windows in place.
 
-By default, the requested desktop matches the physical pixel dimensions of the monitor displaying the viewer window at connection time. Pick a preset or enter a custom size, including ultrawide formats such as 5120 × 1440, within a budget of 8,294,400 pixels. Video preserves the aspect ratio and defaults to the desktop resolution at 60 FPS.
+By default, the requested desktop matches the physical pixel dimensions of the monitor displaying the viewer window at connection time. Pick a preset or enter a custom size, including ultrawide formats such as 5120 × 1440, within a budget of 8,294,400 pixels. Video preserves the aspect ratio and defaults to the desktop resolution.
 
 Every Mac session uses a virtual primary display without mirroring, including quick connections and background access. Attached monitors keep separate desktops. When the session ends, macOS restores the previous arrangement. Windows and Linux hosts share their existing primary screen.
 
-Select **90 FPS** or **120 FPS** when connecting to request native HEVC. You can also match the viewer monitor refresh rate. Both computers must support the codec. If the capability check fails, PSH uses standard WebRTC at up to 60 FPS. Native HEVC keeps the selected profile until reconnection. Check the negotiated codec and actual FPS in the statistics overlay. A 120 FPS target requires a fast source, encoder, network and decoder. A 120 Hz or faster viewer display is needed to see every frame.
+**Auto** requests the refresh rate of the monitor containing the viewer window at connection time, up to 240 FPS. If the refresh rate is unavailable, PSH uses 60 FPS. Manual choices target 30, 60, 90 or 120 FPS. The sender aims for the selected rate without exceeding it. When fewer frames are available, the viewer displays them as they arrive. Rates above 60 FPS require native HEVC on both computers. If the capability check fails, PSH uses standard WebRTC at up to 60 FPS. Native HEVC keeps the selected profile until reconnection. Check the negotiated codec and actual FPS in the statistics overlay. A 120 FPS target requires a fast source, encoder, network and decoder. A 120 Hz or faster viewer display is needed to see every frame.
 
 Standard WebRTC lets you change the video size and frame rate during a session. Automatic quality drops the target to 30 FPS under sustained network pressure and restores up to 60 FPS as conditions improve. An optional setting caps background sessions at 15 FPS.
 
 <details>
 <summary>High refresh rates, ultrawide desktops and reading stream statistics</summary>
 
-For a 90 or 120 FPS HEVC stream, PSH requests that refresh rate on the Mac virtual display and verifies the active mode before capture. ScreenCaptureKit supplies frames as the desktop changes. On a static desktop the measured FPS can drop to zero. To check the maximum rate, use moving content that updates at the target rate.
+PSH requests a Mac virtual display at the negotiated frame rate, with a minimum refresh rate of 60 Hz. If macOS rejects a fast mode, PSH tries a lower refresh rate. ScreenCaptureKit supplies frames as the desktop changes. On a static desktop the measured FPS can drop to zero. To check the maximum rate, use moving content that updates at the target rate.
 
-For a 5120 × 1440 Mac desktop on a smaller Linux monitor, set **Desktop resolution** to **5120 × 1440**, select the desktop size for video and choose **120 FPS**. Check both dimensions in the overlay. On Wayland, the viewer decodes the full stream and scales the YUV image to the visible area before color conversion. The Linux decoder can accept one following frame while GTK is displaying the previous one. At high refresh rates on Wayland, GTK can keep one extra decoded frame for jitter. It skips that frame if it is older than 11.1 ms at 120 FPS. The FPS counter measures frames ready for display. A compositor can still skip a refresh.
+For a 5120 × 1440 Mac desktop on a smaller Linux monitor, set **Desktop resolution** to **5120x1440**, select the desktop size for video and choose **120 FPS**. Check both dimensions in the overlay. On Wayland, the viewer decodes the full stream and scales the YUV image to the visible area before color conversion. The Linux decoder can accept one following frame while GTK is displaying the previous one. At high refresh rates on Wayland, GTK can keep one extra decoded frame for jitter. It skips that frame if it is older than 11.1 ms at 120 FPS. The FPS counter measures frames ready for display. A compositor can still skip a refresh.
 
 The overlay shows the host desktop size, requested video size, received frame size, negotiated codec and actual frame rate. WebRTC statistics include jitter and packet loss.
 
@@ -225,7 +227,7 @@ PSH requires an existing user session. On a Mac, [background access](#leave-a-si
 <details>
 <summary>Video transports, environment variables and performance measurements</summary>
 
-PSH negotiates the transport automatically. The LAN-only option restricts the connection to local addresses on both peers. If a VPN blocks the subnet, enable LAN access in the VPN settings.
+PSH negotiates the transport automatically. If a VPN blocks the subnet, enable LAN access in the VPN settings.
 
 - **Mac host to Windows viewer** — PSH checks the host and decoder capabilities. Native HEVC uses ScreenCaptureKit, VideoToolbox and D3D11VA. Windows waits for the shared GPU texture through a DXGI event and uses the decoder's luminance range. When the first three IPv4 octets match, PSH prefers direct TCP for video. If that path fails, HEVC travels over the encrypted WebRTC data channel. Older hosts and viewers without hardware decoding use standard WebRTC.
 - **Linux as host or viewer** — Standard WebRTC prefers H.264 and low latency. For 90 or 120 FPS, Linux viewers prefer direct TCP for native HEVC when the first three IPv4 octets match. If unavailable, video uses the encrypted WebRTC data channel. Linux captures the existing X11 desktop using MIT-SHM and XFixes. FFmpeg tries NVENC, then libx265. At high frame rates the viewer starts with CPU decoding and tries VAAPI if decoding and conversion exceed the frame budget. On Wayland, GTK draws these frames behind the Flutter controls at the monitor's refresh rate. X11 uses a Flutter texture. System FFmpeg libraries must match the release build.
@@ -301,7 +303,15 @@ Run `fvm flutter pub get` from the repository root, then build on the target ope
 | `fvm dart run tool/build.dart macos` | macOS with Xcode | ZIP with the app bundle |
 | `fvm dart run tool/build.dart linux` | Linux with the [desktop dependencies](#linux-desktops) | tar.gz with the executable, shared libraries and data |
 
-The script checks the host OS, runs the corresponding Flutter release build and publishes the archive to `dist/` after packaging succeeds. To build all artifacts from one revision in CI, use a separate runner for each OS. For distribution through Gatekeeper, sign and notarize the Mac app. See [building for Windows](https://docs.flutter.dev/platform-integration/windows/building) and [deploying to macOS](https://docs.flutter.dev/deployment/macos).
+The script checks the host OS, runs the corresponding Flutter release build and publishes the archive to `dist/` after packaging succeeds. For distribution through Gatekeeper, sign and notarize the Mac app. See [building for Windows](https://docs.flutter.dev/platform-integration/windows/building) and [deploying to macOS](https://docs.flutter.dev/deployment/macos).
+
+### GitHub Releases
+
+Merge feature PRs into `master` as usual. When ready to release, merge a PR that bumps the root `pubspec.yaml` version, for example from `0.1.0+1` to `0.2.0+2`. A direct push to `master` works too. Changing dependencies alone skips the builds.
+
+[Desktop release](.github/workflows/release.yml) uses the Flutter SDK from `.fvmrc` and runs the tests on Linux. Once all three builds and the tests pass, it publishes the archives and `SHA256SUMS` under the full version tag, such as `v0.2.0+2`. A build number change also creates a new tag. Versions such as `0.2.0-beta.1+2` produce prereleases. [GitHub generates the release notes](https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes) from the merged PRs since the previous tag.
+
+To publish the current version for the first time or retry a failed build, choose **Actions → Desktop release → Run workflow** on `master`. Existing tags are skipped. The workflow uses the repository’s built-in GitHub token. The macOS archive uses ad hoc signing without notarization.
 
 ### Mac signing
 
@@ -364,4 +374,4 @@ For a motion test, set `PSH_TEST_MOTION_SECONDS=18`, `PSH_TEST_WIDTH=1920`, `PSH
 
 </details>
 
-Login startup, individual trust revocation and system audio streaming are planned.
+Login startup and system audio streaming are planned.

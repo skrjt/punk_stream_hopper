@@ -27,6 +27,17 @@ class MacOsDesktopControls {
     });
   }
 
+  /// Hidden windows may not produce the frame needed to show the dialog.
+  static Future<void> announcePairingRequest() async {
+    try {
+      await _channel.invokeMethod<void>('announcePairingRequest');
+    } on MissingPluginException {
+      // The Flutter prompt still works with an older runner.
+    } on PlatformException {
+      // Attention requests are optional. Approval remains mandatory.
+    }
+  }
+
   /// Notifications of changes to the capture target.
   static const _targetEvents = EventChannel('punk_stream_hopper/macos/target');
 
@@ -36,16 +47,26 @@ class MacOsDesktopControls {
   /// Encrypts trust state with a key held in the local Keychain.
   Future<Uint8List> protectTrustState(String scope, Uint8List data) => _transformTrustState('protectTrustState', scope, data);
 
-  /// Authenticates and decrypts trust state for this installation.
+  /// Authenticates and decrypts trust state for the supplied scope.
   Future<Uint8List> unprotectTrustState(String scope, Uint8List data) => _transformTrustState('unprotectTrustState', scope, data);
 
-  /// Protects or opens installation data in the requested scope.
+  /// Protects or opens pairing data in the requested scope.
   Future<Uint8List> _transformTrustState(String method, String scope, Uint8List data) async {
     final result = await _channel.invokeMethod<Uint8List>(method, {'scope': scope, 'data': data});
     if (result == null) {
       throw PlatformException(code: 'macos_trust_state', message: 'macOS returned no trust data.');
     }
     return result;
+  }
+
+  /// Current output mode of the display containing the viewer window.
+  Future<({int width, int height, int refreshRate})?> viewerDisplay() async {
+    final display = await _channel.invokeMapMethod<String, Object?>('viewerDisplay');
+    if (display case {'width': final int width, 'height': final int height, 'refreshRate': final int refreshRate}
+        when width > 0 && height > 0) {
+      return (width: width, height: height, refreshRate: refreshRate);
+    }
+    return null;
   }
 
   /// Checks hosting availability and requests missing permissions.

@@ -13,17 +13,17 @@ import 'wake_on_lan.dart';
 part 'lan_pairing_client.dart';
 part 'pairing_crypto.dart';
 
-/// Request for host approval after comparing the displayed code.
+/// Request for explicit host approval.
 typedef LanPairingRequest = PairingRequest;
 
-/// Trust record bound to a specific installation.
-typedef LanTrustedPeer = ({String id, String name, List<int> key});
+/// Shared pairing key indexed by device identity.
+typedef LanTrustedPeer = ({String id, String name, String? platform, List<int> key});
 
 /// Local pairing and authenticated reconnection.
 final class LanPairingHost {
   LanPairingHost({
     this._wakeTarget,
-    required PairingInvitation Function() invitation,
+    required PairingInvitation Function(String viewerId) invitation,
     PairingInvitation Function()? manualInvitation,
     required bool Function() isAvailable,
     required String deviceId,
@@ -46,7 +46,7 @@ final class LanPairingHost {
   static const path = '/pair';
 
   /// Current invitation for an approved viewer.
-  final PairingInvitation Function() _invitation;
+  final PairingInvitation Function(String viewerId) _invitation;
 
   /// Optional invitation required for manual pairing.
   final PairingInvitation Function()? _manualInvitation;
@@ -109,14 +109,15 @@ final class LanPairingHost {
       if (request.contentLength > _maxBody) {
         throw const LanPairingException(HttpStatus.requestEntityTooLarge);
       }
+      final address = request.connectionInfo?.remoteAddress.address;
       final body = await _PairingMessage.readObject(request);
       if (body['version'] != _version) {
         throw const FormatException('Unknown LAN pairing version');
       }
       final result = switch (body['step']) {
         'start' => await _start(body),
-        'finish' => await _finish(body, confirm: true),
-        'cancel' => await _finish(body, confirm: false),
+        'finish' => await _finish(body, address, confirm: true),
+        'cancel' => await _finish(body, address, confirm: false),
         'trustedStart' => await _trustedStart(body),
         'trustedFinish' => await _trustedFinish(body),
         _ => throw const FormatException('Unknown LAN pairing phase'),
@@ -158,6 +159,8 @@ final class LanPairingHost {
     if (viewer.id == _identity.id) {
       throw const LanPairingException(HttpStatus.forbidden);
     }
+    final platform = PeerIdentity.platform(body['platform']);
+    if (body.containsKey('platform') && platform == null) throw const FormatException('Unknown viewer platform');
     final commitment = _PairingMessage.decode(body['commitment'], length: 32);
     String? manualProof;
     if (body.containsKey('manualProof')) {
@@ -173,10 +176,16 @@ final class LanPairingHost {
       final publicKey = await keyPair.extractPublicKey();
       _requireIdle();
       final id = _PairingMessage.nonce();
-      final attempt = _PairingAttempt(id, viewer, commitment, manualProof, keyPair, publicKey);
+      final attempt = _PairingAttempt(id, viewer, platform, commitment, manualProof, keyPair, publicKey);
       _pending = attempt;
       attempt.expire = Timer(_commitTimeout, () => _release(attempt));
-      return {'id': id, 'deviceId': _identity.id, 'name': _identity.name, 'publicKey': _PairingMessage.encode(publicKey.bytes)};
+      return {
+        'id': id,
+        if (platform != null) 'hostPlatform': _localPlatform,
+        'deviceId': _identity.id,
+        'name': _identity.name,
+        'publicKey': _PairingMessage.encode(publicKey.bytes),
+      };
     } catch (_) {
       keyPair.destroy();
       rethrow;
@@ -184,13 +193,24 @@ final class LanPairingHost {
   }
 
   /// Checks the commitment and confirmation before requesting approval.
-  Future<Map<String, Object>> _finish(Map<String, Object?> body, {required bool confirm}) async {
+  Future<Map<String, Object>> _finish(Map<String, Object?> body, String? address, {required bool confirm}) async {
     final attempt = _pending;
-    if (attempt == null || body['id'] != attempt.id || attempt.finishing) {
+    if (attempt == null || body['id'] != attempt.id || address == null) {
       throw const LanPairingException(HttpStatus.conflict);
     }
     final viewerKey = _PairingMessage.decode(body['publicKey'], length: 32);
     final proof = _PairingMessage.decode(body['proof'], length: 32);
+    if (attempt.finishing) {
+      // The separate cancellation request must prove possession of this attempt's key.
+      if (confirm) throw const LanPairingException(HttpStatus.conflict);
+      // A withdrawal can arrive while the finish proof is still being verified.
+      await attempt.proofChecked.future;
+      if (identical(attempt, _pending) && attempt.cancelProof != null && _PairingCrypto.matches(attempt.cancelProof!, proof)) {
+        _release(attempt);
+        return {};
+      }
+      throw const LanPairingException(HttpStatus.conflict);
+    }
     attempt.finishing = true;
     try {
       final commitment = await _PairingCrypto.sha256.hash(viewerKey);
@@ -206,6 +226,8 @@ final class LanPairingHost {
         viewer: attempt.viewer,
         host: _identity,
         manualProof: attempt.manualProof,
+        viewerPlatform: attempt.platform,
+        hostPlatform: attempt.platform == null ? null : _localPlatform,
       );
       try {
         final expected = await _PairingCrypto.firstProof(keys, confirm: confirm);
@@ -214,22 +236,26 @@ final class LanPairingHost {
         }
         _requirePending(attempt);
         if (!confirm) return {};
+        attempt.cancelProof = (await _PairingCrypto.firstProof(keys, confirm: false)).bytes;
+        _requirePending(attempt);
+        attempt.proofChecked.complete();
         attempt.expire.cancel();
         attempt.expire = Timer(_approvalTimeout, () => _release(attempt));
         final approved = await Future.any([
-          _approve((name: attempt.viewer.name, code: keys.code)),
+          _approve((name: attempt.viewer.name, platform: attempt.platform, address: address, ended: attempt.ended.future)),
           attempt.ended.future.then((_) => false),
         ]);
         _requirePending(attempt);
         if (!approved) throw const LanPairingException(HttpStatus.forbidden);
         final invitation = await _PairingCrypto.encryptInvitation(
-          _invitation(),
+          _invitation(attempt.viewer.id),
           keys.invitationKey,
           keys.transcript,
           wake: body['includeWake'] == true ? _wakeTarget : null,
         );
         _requirePending(attempt);
-        await _saveTrusted((id: attempt.viewer.id, name: attempt.viewer.name, key: keys.trustKey));
+        attempt.cancelProof = null;
+        await _saveTrusted((id: attempt.viewer.id, name: attempt.viewer.name, platform: attempt.platform, key: keys.trustKey));
         _requirePending(attempt);
         return invitation;
       } finally {
@@ -330,7 +356,7 @@ final class LanPairingHost {
     try {
       _requireAvailable();
       final invitation = await _PairingCrypto.encryptInvitation(
-        _invitation(),
+        _invitation(attempt.viewerId),
         invitationKey,
         transcript,
         wake: body['includeWake'] == true ? _wakeTarget : null,
@@ -349,7 +375,7 @@ final class LanPairingHost {
     if (peer == null || peer.id != id || !PeerIdentity.isValidKey(peer.key)) {
       throw const LanPairingException(HttpStatus.forbidden);
     }
-    return (id: peer.id, name: peer.name, key: List.unmodifiable(peer.key));
+    return (id: peer.id, name: peer.name, platform: peer.platform, key: List.unmodifiable(peer.key));
   }
 
   /// Rejects a trust record that changed during the exchange.
@@ -389,6 +415,7 @@ final class LanPairingHost {
   void _release(_PairingAttempt attempt) {
     if (identical(_pending, attempt)) _pending = null;
     attempt.expire.cancel();
+    if (!attempt.proofChecked.isCompleted) attempt.proofChecked.complete();
     if (!attempt.ended.isCompleted) attempt.ended.complete();
     if (!attempt.finishing) attempt.keyPair.destroy();
   }
@@ -396,10 +423,13 @@ final class LanPairingHost {
 
 /// Rejection or expiration of a local pairing request.
 final class LanPairingException implements Exception {
-  const LanPairingException(this.status) : cancelledByViewer = false;
+  const LanPairingException(this.status, {this.savedPairingRejected = false}) : cancelledByViewer = false;
 
   /// The viewer dismissed the code prompt before requesting host approval.
-  const LanPairingException.cancelledByViewer() : status = HttpStatus.forbidden, cancelledByViewer = true;
+  const LanPairingException.cancelledByViewer() : status = HttpStatus.forbidden, cancelledByViewer = true, savedPairingRejected = false;
+
+  /// A saved key failed authentication. Never retry as a new peer automatically.
+  final bool savedPairingRejected;
 
   /// Distinguishes local cancellation from a denial by the host.
   final bool cancelledByViewer;
@@ -420,13 +450,22 @@ final class LanPairingException implements Exception {
 
 /// Host state for a single first connection.
 final class _PairingAttempt {
-  _PairingAttempt(this.id, this.viewer, this.commitment, this.manualProof, this.keyPair, this.publicKey);
+  _PairingAttempt(this.id, this.viewer, this.platform, this.commitment, this.manualProof, this.keyPair, this.publicKey);
 
   /// Unique identifier for this challenge.
   final String id;
 
   /// Identity requesting access.
   final _Identity viewer;
+
+  /// Optional platform bound to the pairing transcript.
+  final String? platform;
+
+  /// Authenticated cancellation accepted only while approval is pending.
+  List<int>? cancelProof;
+
+  /// Unblocks a concurrent cancellation once verification succeeds or fails.
+  final proofChecked = Completer<void>();
 
   /// Digest binding the viewer to its initial key.
   final List<int> commitment;
@@ -458,6 +497,8 @@ typedef _TrustedAttempt = ({String viewerId, String viewerNonce, String hostNonc
 
 /// Keys and confirmation code bound to the initial exchange.
 typedef _FirstKeys = ({String code, SecretKey invitationKey, SecretKey confirmationKey, List<int> trustKey, List<int> transcript});
+
+final _localPlatform = PeerIdentity.platform(Platform.operatingSystem) ?? 'other';
 
 /// Supported pairing protocol version.
 const _version = 2;

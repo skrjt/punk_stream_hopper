@@ -2,6 +2,12 @@ import 'dart:convert';
 
 /// Validation shared by LAN pairing and persistent device trust.
 abstract final class PeerIdentity {
+  /// Only known OS tags can appear in discovery, approval and saved metadata.
+  static String? platform(Object? value) => switch (value) {
+    'windows' || 'macos' || 'linux' || 'android' || 'ios' || 'other' => value as String,
+    _ => null,
+  };
+
   /// Accepted device identifier format.
   static final _idPattern = RegExp(r'^[A-Za-z0-9_-]{22}$');
 

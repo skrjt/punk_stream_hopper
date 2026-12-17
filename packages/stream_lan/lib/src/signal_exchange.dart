@@ -52,6 +52,9 @@ final class SignalHost {
   /// Active single-use invitation.
   PairingInvitation _invitation;
 
+  /// Only the viewer authenticated for this ticket can redeem it.
+  String? _ticketOwner;
+
   /// Invitation for viewers connecting manually.
   PairingInvitation? _manualInvitation;
 
@@ -104,7 +107,7 @@ final class SignalHost {
         host._manualInvitation = host._newInvitation();
         host._pairing = LanPairingHost(
           wakeTarget: wakeTarget,
-          invitation: () => host._invitation,
+          invitation: host._issueTicket,
           manualInvitation: () => host.invitation,
           isAvailable: () => !host._closed && host._invitationState == .available,
           deviceId: pairing.deviceId,
@@ -129,10 +132,26 @@ final class SignalHost {
     await _server.close(force: true);
   }
 
+  /// Keep the public pairing code separate from each authenticated offer.
+  PairingInvitation _issueTicket(String viewerId) {
+    if (_closed || _invitationState != .available) throw const LanPairingException(HttpStatus.serviceUnavailable);
+    _ticketOwner = viewerId;
+    return _invitation = _newInvitation();
+  }
+
+  /// Invalidate an outstanding ticket. Only disconnect its own active viewer.
+  bool revokeViewer(String viewerId) {
+    if (_closed || _ticketOwner != viewerId) return false;
+    _ticketOwner = null;
+    _invitation = _newInvitation();
+    return _invitationState != .available;
+  }
+
   /// Issues a fresh single-use invitation on the same port after disconnection.
   bool rearm() {
     if (_closed || _invitationState != .used) return false;
     _invitation = _newInvitation();
+    _ticketOwner = null;
     if (_manualInvitation != null) _manualInvitation = _newInvitation();
     _invitationState = .available;
     return true;
@@ -218,10 +237,12 @@ final class SignalHost {
       }
       final profile = _verifiedProfile(fields, nonce, offer);
       final desktopSize = _verifiedDesktopSize(fields, nonce, offer, displayMode, profile);
+      final ticket = _invitation;
       _invitationState = .negotiating;
       final String answer;
       try {
         answer = await _onOffer(offer, profile, displayMode, desktopSize);
+        if (!identical(ticket, _invitation)) throw const SignalException(HttpStatus.forbidden);
       } catch (_) {
         _invitationState = .available;
         rethrow;

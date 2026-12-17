@@ -44,7 +44,11 @@ final class MacOsRemoteDesktopPlatform extends LanDesktopPlatform {
   Future<ScreenCaptureSource> pinInputTarget(StreamDesktopSize size, {required int refreshRate}) async {
     try {
       return await _controls.pinInputTarget(width: size.width, height: size.height, refreshRate: refreshRate);
-    } on PlatformException {
+    } on PlatformException catch (error) {
+      // Preserve the unmirrored desktop if WindowServer rejects the fast mode.
+      if (error.code == 'macos_host_virtual_display' && refreshRate > 60) {
+        return pinInputTarget(size, refreshRate: refreshRate > 120 ? 120 : 60);
+      }
       throw const SignalException(SignalException.displayUnavailable);
     }
   }

@@ -10,7 +10,7 @@ class AppLocalizationsRu extends AppLocalizations {
   AppLocalizationsRu([String locale = 'ru']) : super(locale);
 
   @override
-  String get renewTrust => 'Доверие к этому ПК нужно подтвердить заново.';
+  String get renewTrust => 'Не удалось подтвердить сопряжение. Если вы узнаёте этот компьютер, удалите сопряжение и подключитесь заново.';
 
   @override
   String get connectFailed => 'Не удалось подключиться';
@@ -66,6 +66,26 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get enableHostingHint => 'Включите приём на другом компьютере.';
+
+  @override
+  String forgetDevice(String name) {
+    return 'Удалить сопряжение с «$name»';
+  }
+
+  @override
+  String forgetDeviceTitle(String name) {
+    return 'Удалить сопряжение с «$name»?';
+  }
+
+  @override
+  String get forgetDeviceMessage =>
+      'На этом компьютере удалятся ключ сопряжения и сохранённый адрес для пробуждения. Если это устройство подключено, его сеанс завершится. Для следующего подключения потребуется повторное сопряжение.';
+
+  @override
+  String get forget => 'Удалить';
+
+  @override
+  String get forgetFailed => 'Не удалось удалить сопряжение. Проверьте доступ к защищённому хранилищу и повторите попытку.';
 
   @override
   String deviceOptions(String name) {
@@ -138,18 +158,14 @@ class AppLocalizationsRu extends AppLocalizations {
   String get connectionRequest => 'Запрос на подключение';
 
   @override
-  String requestAccessFrom(String name) {
-    return '$name запрашивает доступ к этому ПК.';
-  }
+  String get unknownPlatform => 'Платформа неизвестна';
 
   @override
-  String get enterCode => 'Введите код, показанный на другом ПК.';
+  String get approvalAccess =>
+      'Разрешить просмотр экрана и управление этим ПК? Устройство сможет подключаться повторно без подтверждения, пока включён приём.';
 
   @override
-  String get pairingCode => 'Код сопряжения';
-
-  @override
-  String get codeMismatch => 'Код не совпадает';
+  String get approvalHint => 'Имя и платформу сообщает устройство. Проверьте IP-адрес и разрешайте только ожидаемые подключения.';
 
   @override
   String get deny => 'Отклонить';
@@ -170,9 +186,6 @@ class AppLocalizationsRu extends AppLocalizations {
   String get cancel => 'Отмена';
 
   @override
-  String get confirm => 'Подтвердить';
-
-  @override
   String get connecting => 'Подключение…';
 
   @override
@@ -185,10 +198,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get enterOnOther => 'Введите этот код на другом ПК.';
 
   @override
-  String get waitingApproval => 'Ожидание подтверждения на другом ПК.';
-
-  @override
-  String get confirmPairing => 'Подтвердите сопряжение на этом ПК.';
+  String get waitingApproval => 'Ожидаем подтверждения на другом ПК…';
 
   @override
   String get pasteCode => 'Вставьте одноразовый код с компьютера, на котором включён приём.';
@@ -203,13 +213,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get addressHint => 'Адрес из кода используется, если поле пустое.';
 
   @override
-  String get pairOnOther => 'На другом ПК нужно ввести код сопряжения.';
-
-  @override
-  String get lanOnly => 'Только локальный маршрут';
-
-  @override
-  String get lanOnlyHint => 'Исключает VPN-адреса при выборе маршрута WebRTC.';
+  String get pairOnOther => 'На другом ПК появится запрос на подключение.';
 
   @override
   String get keyboardHint =>
@@ -276,7 +280,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String autoLimit(int value) {
-    return 'Авто · до $value FPS';
+    return 'Авто · $value FPS';
   }
 
   @override
@@ -380,9 +384,6 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get customResolution => 'Своё разрешение';
-
-  @override
-  String get matchRefresh => 'По частоте монитора';
 
   @override
   String get desktopResolution => 'Разрешение рабочего стола';
@@ -570,7 +571,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get qualityRejected => 'Хост не применил параметры видео. Задайте их при новом подключении.';
 
   @override
-  String get highFrameRate => 'Для 90 или 120 FPS нужен нативный HEVC';
+  String get highFrameRate => 'Для частоты выше 60 FPS нужен нативный HEVC';
 
   @override
   String get nativeResolution => 'Разрешение нативного HEVC задаётся при подключении.';

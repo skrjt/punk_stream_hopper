@@ -57,6 +57,9 @@ enum DesktopEvent {
   /// The viewer needs to confirm the saved identity again.
   renewTrust,
 
+  /// Removing a stored pairing failed.
+  forgetFailed,
+
   /// A workspace command failed unexpectedly.
   commandFailed,
 }
@@ -92,6 +95,8 @@ abstract class DesktopController extends ChangeNotifier {
   /// Paired computers without a current announcement.
   List<PairedDevice> get offlineDevices => const [];
 
+  String? platformFor(String address) => null;
+
   /// Whether a wake packet was sent recently and discovery is still pending.
   bool isWaking(String id) => false;
 
@@ -99,7 +104,7 @@ abstract class DesktopController extends ChangeNotifier {
   void cancelWake() {}
 
   /// Waits for the saved computer to return and connects to its current endpoint.
-  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize) async {}
+  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize, {int? monitorFps}) async {}
 
   /// Whether an outgoing handshake is pending.
   bool get isConnecting;
@@ -134,6 +139,9 @@ abstract class DesktopController extends ChangeNotifier {
   /// Whether the viewer has requested a background profile.
   bool get backgroundQualityRequested => false;
 
+  /// Auto target negotiated for the current transport and display.
+  int? get automaticStreamFps => null;
+
   /// Automatic FPS cap, absent in manual mode.
   int? get automaticFrameRateLimit => null;
 
@@ -153,6 +161,12 @@ abstract class DesktopController extends ChangeNotifier {
   ///
   /// Null until the first frame dimensions are available.
   double? get remoteAspectRatio;
+
+  /// Stable identity for a paired online device.
+  String? pairedDeviceId(String address) => null;
+
+  /// Removes a pairing on this computer.
+  Future<void> forgetDevice(String id) async {}
 
   /// Checks for an existing trust record for the discovered identity.
   bool isTrustedDiscovered(String address) => false;
@@ -185,6 +199,8 @@ abstract class DesktopController extends ChangeNotifier {
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    int? monitorFps,
+    Future<void>? cancelPairing,
     StreamDesktopSize? desktopSize,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -195,6 +211,8 @@ abstract class DesktopController extends ChangeNotifier {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    int? monitorFps,
+    Future<void>? cancelPairing,
     StreamDesktopSize? desktopSize,
     bool tcpOnly = false,
     bool lanOnly = false,

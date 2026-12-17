@@ -5,9 +5,8 @@ import 'dart:ui' show AppExitResponse, PlatformDispatcher, Size;
 import 'package:material_ui/material_ui.dart';
 import 'package:stream_lan/stream_lan.dart';
 
-import 'desktop/desktop_controller.dart';
 import 'desktop/desktop_session_controller.dart';
-import 'desktop/install_trust_store.dart';
+import 'desktop/device_trust_store.dart';
 import 'desktop/language_preference.dart';
 import 'desktop/linux_remote_desktop_platform.dart';
 import 'desktop/macos_remote_desktop_platform.dart';
@@ -16,6 +15,7 @@ import 'desktop/windows_remote_desktop_platform.dart';
 import 'l10n/generated/app_localizations.dart';
 import 'l10n/strings.dart';
 import 'platform/linux_desktop_controls.dart';
+import 'platform/linux_trust_protection.dart';
 import 'platform/macos_desktop_controls.dart';
 import 'platform/windows_desktop_controls.dart';
 import 'workspace/punk_stream_app.dart';
@@ -62,7 +62,7 @@ class _SessionLifecycle extends StatefulWidget {
         platform: LinuxRemoteDesktopPlatform(
           controls: linux,
           discovery: discovery,
-          trust: await InstallTrustStore.open(cipher: null),
+          trust: await DeviceTrustStore.open(cipher: LinuxTrustProtection().cipher),
           viewerDisplay: _viewerDisplay,
         ),
         fullscreen: linux.setFullscreen,
@@ -72,17 +72,17 @@ class _SessionLifecycle extends StatefulWidget {
         platform: MacOsRemoteDesktopPlatform(
           controls: macos,
           discovery: discovery,
-          trust: await InstallTrustStore.open(cipher: (seal: macos.protectTrustState, open: macos.unprotectTrustState)),
+          trust: await DeviceTrustStore.open(cipher: (seal: macos.protectTrustState, open: macos.unprotectTrustState)),
           viewerDisplay: _viewerDisplay,
         ),
         fullscreen: macos.setFullscreen,
-        readMonitor: _viewerMonitor,
+        readMonitor: macos.viewerDisplay,
       ),
       'windows' => DesktopSessionController(
         platform: WindowsRemoteDesktopPlatform(
           controls: windows,
           discovery: discovery,
-          trust: await InstallTrustStore.open(cipher: (seal: windows.protectTrustState, open: windows.unprotectTrustState)),
+          trust: await DeviceTrustStore.open(cipher: (seal: windows.protectTrustState, open: windows.unprotectTrustState)),
           viewerDisplay: _viewerDisplay,
         ),
         fullscreen: windows.setFullscreen,
@@ -93,15 +93,6 @@ class _SessionLifecycle extends StatefulWidget {
     };
     final preference = LanguagePreference.forUser();
     return _SessionLifecycle(controller: controller, preference: preference, initialLanguage: await preference.read());
-  }
-
-  /// Reports the viewer's physical resolution and refresh rate.
-  static Future<ViewerMonitor?> _viewerMonitor() async {
-    final view = PlatformDispatcher.instance.implicitView;
-    if (view == null) return null;
-    final display = ViewerDisplay.screen(view);
-    if (display == null || !display.size.isFinite || display.size.isEmpty || !display.refreshRate.isFinite) return null;
-    return (width: display.size.width.round(), height: display.size.height.round(), refreshRate: display.refreshRate.round());
   }
 
   /// Physical display dimensions when a Flutter view is available.

@@ -92,7 +92,7 @@ abstract class AppLocalizations {
   /// No description provided for @renewTrust.
   ///
   /// In en, this message translates to:
-  /// **'Confirm trust for this computer again.'**
+  /// **'Could not verify the pairing. If you recognize this computer, forget it and pair again.'**
   String get renewTrust;
 
   /// No description provided for @connectFailed.
@@ -202,6 +202,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enable incoming connections on the other computer.'**
   String get enableHostingHint;
+
+  /// No description provided for @forgetDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget {name}'**
+  String forgetDevice(String name);
+
+  /// No description provided for @forgetDeviceTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget {name}?'**
+  String forgetDeviceTitle(String name);
+
+  /// No description provided for @forgetDeviceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer will remove the pairing and saved wake address. If this device is connected, its session will end. You’ll need to pair again next time.'**
+  String get forgetDeviceMessage;
+
+  /// No description provided for @forget.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget'**
+  String get forget;
+
+  /// No description provided for @forgetFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not remove the pairing. Check access to secure storage and try again.'**
+  String get forgetFailed;
 
   /// No description provided for @deviceOptions.
   ///
@@ -335,29 +365,23 @@ abstract class AppLocalizations {
   /// **'Connection request'**
   String get connectionRequest;
 
-  /// No description provided for @requestAccessFrom.
+  /// No description provided for @unknownPlatform.
   ///
   /// In en, this message translates to:
-  /// **'{name} is requesting access to this computer.'**
-  String requestAccessFrom(String name);
+  /// **'Unknown platform'**
+  String get unknownPlatform;
 
-  /// No description provided for @enterCode.
+  /// No description provided for @approvalAccess.
   ///
   /// In en, this message translates to:
-  /// **'Enter the code shown on the other computer.'**
-  String get enterCode;
+  /// **'Allow this device to view and control your screen? It can reconnect without approval while hosting is on.'**
+  String get approvalAccess;
 
-  /// No description provided for @pairingCode.
+  /// No description provided for @approvalHint.
   ///
   /// In en, this message translates to:
-  /// **'Pairing code'**
-  String get pairingCode;
-
-  /// No description provided for @codeMismatch.
-  ///
-  /// In en, this message translates to:
-  /// **'The code does not match'**
-  String get codeMismatch;
+  /// **'The device reports its own name and platform. Check its IP address and only allow requests you expect.'**
+  String get approvalHint;
 
   /// No description provided for @deny.
   ///
@@ -395,12 +419,6 @@ abstract class AppLocalizations {
   /// **'Cancel'**
   String get cancel;
 
-  /// No description provided for @confirm.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm'**
-  String get confirm;
-
   /// No description provided for @connecting.
   ///
   /// In en, this message translates to:
@@ -431,12 +449,6 @@ abstract class AppLocalizations {
   /// **'Waiting for approval on the other computer.'**
   String get waitingApproval;
 
-  /// No description provided for @confirmPairing.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm pairing on this computer.'**
-  String get confirmPairing;
-
   /// No description provided for @pasteCode.
   ///
   /// In en, this message translates to:
@@ -464,20 +476,8 @@ abstract class AppLocalizations {
   /// No description provided for @pairOnOther.
   ///
   /// In en, this message translates to:
-  /// **'Enter the pairing code on the other computer.'**
+  /// **'The other computer will ask for approval.'**
   String get pairOnOther;
-
-  /// No description provided for @lanOnly.
-  ///
-  /// In en, this message translates to:
-  /// **'Local network only'**
-  String get lanOnly;
-
-  /// No description provided for @lanOnlyHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Exclude VPN addresses when selecting a WebRTC route.'**
-  String get lanOnlyHint;
 
   /// No description provided for @keyboardHint.
   ///
@@ -578,7 +578,7 @@ abstract class AppLocalizations {
   /// No description provided for @autoLimit.
   ///
   /// In en, this message translates to:
-  /// **'Auto · up to {value} FPS'**
+  /// **'Auto · {value} FPS'**
   String autoLimit(int value);
 
   /// No description provided for @buffer.
@@ -748,12 +748,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Custom resolution'**
   String get customResolution;
-
-  /// No description provided for @matchRefresh.
-  ///
-  /// In en, this message translates to:
-  /// **'Match monitor refresh rate'**
-  String get matchRefresh;
 
   /// No description provided for @desktopResolution.
   ///
@@ -1094,7 +1088,7 @@ abstract class AppLocalizations {
   /// No description provided for @highFrameRate.
   ///
   /// In en, this message translates to:
-  /// **'90 or 120 FPS requires native HEVC.'**
+  /// **'Rates above 60 FPS require native HEVC.'**
   String get highFrameRate;
 
   /// No description provided for @nativeResolution.

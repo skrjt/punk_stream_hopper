@@ -110,6 +110,25 @@ final class DesktopSessionController extends DesktopController {
   List<PairedDevice> get offlineDevices => _pairedDevices?.offlineDevices(_devices) ?? const [];
 
   @override
+  String? platformFor(String address) => _pairedDevices?.platformFor(address);
+
+  @override
+  String? pairedDeviceId(String address) => _pairedDevices?.pairedDeviceId(address);
+
+  @override
+  Future<void> forgetDevice(String id) => _hostOperations.synchronized(() async {
+    if (_closed) return;
+    if (isWaking(id)) cancelWake();
+    try {
+      await _pairedDevices?.forgetDevice(id);
+      _status = null;
+    } catch (error, stackTrace) {
+      _recordFailure(DesktopEvent.forgetFailed, error, stackTrace);
+    }
+    _notify();
+  });
+
+  @override
   bool isWaking(String id) => _waking?.id == id;
 
   @override
@@ -129,18 +148,25 @@ final class DesktopSessionController extends DesktopController {
   }
 
   @override
-  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize) => _connect(null, (onClosed) async {
-    final gateway = _pairedDevices;
-    final pairing = _pairingGateway;
-    if (gateway == null || pairing == null) throw WakeFailure.network;
-    final endpoint = await _resolveSavedDevice(gateway, id, address);
-    return pairing.connectDiscovered(
-      endpoint,
-      options: (profile: null, desktopSize: desktopSize, tcpOnly: false, lanOnly: false),
-      confirm: (_) async => false,
-      onClosed: onClosed,
-    );
-  });
+  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize, {int? monitorFps}) =>
+      _connect(null, monitorFps, (onClosed) async {
+        final gateway = _pairedDevices;
+        final pairing = _pairingGateway;
+        if (gateway == null || pairing == null) throw WakeFailure.network;
+        final endpoint = await _resolveSavedDevice(gateway, id, address);
+        return pairing.connectDiscovered(
+          endpoint,
+          options: (
+            profile: _connectionProfile(null, desktopSize, monitorFps),
+            desktopSize: desktopSize,
+            tcpOnly: false,
+            lanOnly: false,
+            cancelPairing: null,
+          ),
+          confirm: (_) async => false,
+          onClosed: onClosed,
+        );
+      });
 
   /// Waits for the usual discovery heartbeat, including announcements during send.
   Future<String> _resolveSavedDevice(PairedDeviceGateway gateway, String id, String address) async {
@@ -208,6 +234,9 @@ final class DesktopSessionController extends DesktopController {
   bool get backgroundQualityRequested => _quality?.backgroundRequested ?? false;
 
   @override
+  int? get automaticStreamFps => _quality?.automaticFps;
+
+  @override
   int? get automaticFrameRateLimit => _quality?.automaticLimit;
 
   @override
@@ -220,7 +249,7 @@ final class DesktopSessionController extends DesktopController {
   StreamDesktopSize? get actualDesktopSize => _viewer?.actualDesktopSize;
 
   @override
-  StreamProfile? get targetStreamProfile => _viewer?.encodingProfile(requestedStreamProfile) ?? requestedStreamProfile;
+  StreamProfile? get targetStreamProfile => _quality?.target ?? requestedStreamProfile;
 
   @override
   bool get clipboardSyncEnabled => _clipboardSyncEnabled;
@@ -318,21 +347,39 @@ final class DesktopSessionController extends DesktopController {
     _notify();
   });
 
+  /// Resolve Auto for signaling while preserving the original selection for settings.
+  static StreamProfile? _connectionProfile(StreamProfile? profile, StreamDesktopSize? desktop, int? monitorFps) {
+    if (profile != null || monitorFps == null) return profile;
+    return (
+      width: desktop?.width ?? automaticStreamProfile.width,
+      height: desktop?.height ?? automaticStreamProfile.height,
+      fps: monitorFps,
+    );
+  }
+
   @override
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    int? monitorFps,
+    Future<void>? cancelPairing,
     StreamDesktopSize? desktopSize,
     bool tcpOnly = false,
     bool lanOnly = false,
     Future<bool> Function(String code)? confirm,
-  }) => _connect(profile, (onClosed) {
+  }) => _connect(profile, monitorFps, (onClosed) {
     final parsed = PairingInvitation.parse(invitation);
     final platform = _pairingGateway;
     if (platform != null) {
       return platform.connectInvited(
         parsed,
-        options: (profile: profile, desktopSize: desktopSize, tcpOnly: tcpOnly, lanOnly: lanOnly),
+        options: (
+          profile: _connectionProfile(profile, desktopSize, monitorFps),
+          desktopSize: desktopSize,
+          tcpOnly: tcpOnly,
+          lanOnly: lanOnly,
+          cancelPairing: cancelPairing,
+        ),
         confirm: confirm,
         onClosed: onClosed,
       );
@@ -340,7 +387,7 @@ final class DesktopSessionController extends DesktopController {
     if (tcpOnly || lanOnly) {
       throw UnsupportedError(tcpOnly ? 'TCP mode is unavailable on this platform' : 'Local routing is unavailable on this platform');
     }
-    return _platform.connect(parsed, profile: profile, onClosed: onClosed);
+    return _platform.connect(parsed, profile: _connectionProfile(profile, desktopSize, monitorFps), onClosed: onClosed);
   });
 
   @override
@@ -350,11 +397,13 @@ final class DesktopSessionController extends DesktopController {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    int? monitorFps,
+    Future<void>? cancelPairing,
     StreamDesktopSize? desktopSize,
     bool tcpOnly = false,
     bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
-  }) => _connect(profile, (onClosed) async {
+  }) => _connect(profile, monitorFps, (onClosed) async {
     final platform = _pairingGateway;
     if (platform == null) {
       throw StateError('Connecting through discovery is unavailable');
@@ -363,7 +412,13 @@ final class DesktopSessionController extends DesktopController {
     final id = gateway?.pairedDeviceId(address);
     Future<DesktopClientSession> open(String endpoint) => platform.connectDiscovered(
       endpoint,
-      options: (profile: profile, desktopSize: desktopSize, tcpOnly: tcpOnly, lanOnly: lanOnly),
+      options: (
+        profile: _connectionProfile(profile, desktopSize, monitorFps),
+        desktopSize: desktopSize,
+        tcpOnly: tcpOnly,
+        lanOnly: lanOnly,
+        cancelPairing: cancelPairing,
+      ),
       confirm: confirm,
       onClosed: onClosed,
     );
@@ -380,14 +435,14 @@ final class DesktopSessionController extends DesktopController {
   });
 
   /// Runs one outgoing attempt and reports failure to observers.
-  Future<void> _connect(StreamProfile? profile, Future<DesktopClientSession> Function(VoidCallback onClosed) open) =>
+  Future<void> _connect(StreamProfile? profile, int? monitorFps, Future<DesktopClientSession> Function(VoidCallback onClosed) open) =>
       _clientOperations.synchronized(() async {
         if (_closed || _client != null) return;
         _isConnecting = true;
         _status = null;
         _notify();
         try {
-          await _openClient(open, profile);
+          await _openClient(open, profile, monitorFps);
         } catch (error, stackTrace) {
           if (error is LanPairingException && error.cancelledByViewer) return;
           _recordFailure(DesktopEvent.connectFailed, error, stackTrace);
@@ -449,7 +504,11 @@ final class DesktopSessionController extends DesktopController {
   }
 
   /// Adopts a new session unless shutdown started during negotiation.
-  Future<void> _openClient(Future<DesktopClientSession> Function(VoidCallback onClosed) open, StreamProfile? profile) async {
+  Future<void> _openClient(
+    Future<DesktopClientSession> Function(VoidCallback onClosed) open,
+    StreamProfile? profile,
+    int? monitorFps,
+  ) async {
     DesktopClientSession? owner;
     final session = await open(() {
       unawaited(
@@ -473,7 +532,7 @@ final class DesktopSessionController extends DesktopController {
     session.aspectRatioChanges.addListener(_notify);
     if (session is StreamingSession) {
       session.setClipboardSyncEnabled(_clipboardSyncEnabled);
-      _quality = ViewerQuality(session, profile, onChanged: _notify);
+      _quality = ViewerQuality(session, profile, monitorFps: monitorFps, onChanged: _notify);
       if (!_viewerActive) _syncFocus();
     } else {
       _lastProfile = profile;
@@ -514,7 +573,8 @@ final class DesktopSessionController extends DesktopController {
     _pairing = (request: request, decision: decision);
     _notify();
     try {
-      return await decision.future.timeout(const Duration(seconds: 45), onTimeout: () => false);
+      // Let the host return a timeout. Returning false here would report a denial.
+      return await Future.any([decision.future, request.ended.then((_) => false)]).timeout(const Duration(seconds: 45));
     } finally {
       _pairing = null;
       _notify();

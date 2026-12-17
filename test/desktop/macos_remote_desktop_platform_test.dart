@@ -32,6 +32,14 @@ void main() {
       messenger.setMockMethodCallHandler(targetEvents, null);
     });
 
+    test('Reads the viewer window display without rounding to a rate preset', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'viewerDisplay');
+        return {'width': 2560, 'height': 1440, 'refreshRate': 165};
+      });
+      expect(await const MacOsDesktopControls().viewerDisplay(), (width: 2560, height: 1440, refreshRate: 165));
+    });
+
     test('Delivers Windows+C as Command+C and keeps Control independent', () async {
       final calls = <MethodCall>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
@@ -138,6 +146,18 @@ void main() {
         'startBackgroundHosting',
         'stopBackgroundHosting',
       ]);
+    });
+
+    test('Falls back to a slower virtual display only when the fast mode is unavailable', () async {
+      final rates = <int>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final hz = (call.arguments as Map)['refreshRate'] as int;
+        rates.add(hz);
+        if (hz > 120) throw PlatformException(code: 'macos_host_virtual_display');
+        return {'sourceId': '2', 'width': 1920, 'height': 1080};
+      });
+      await macos.pinInputTarget((width: 1920, height: 1080), refreshRate: 165);
+      expect(rates, [165, 120]);
     });
 
     test('Default viewer requests an unmirrored primary without retrying as a mirrored desktop', () async {
@@ -276,8 +296,9 @@ void main() {
       });
     }
 
-    for (final direct in [false, true]) {
-      test('HEVC negotiates direct video only when offered (direct=$direct)', () async {
+    for (final rate in [90, 120, 144]) {
+      final direct = rate != 120;
+      test('HEVC requests a $rate Hz desktop and encodes at $rate FPS (direct=$direct)', () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
         WebRtcPlatform(messenger)
@@ -287,7 +308,7 @@ void main() {
         messenger.setMockMethodCallHandler(targetEvents, (_) async => null);
         messenger.setMockMethodCallHandler(channel, (call) async {
           if (call.method == 'pinInputTarget') {
-            expect(call.arguments, {'width': 1920, 'height': 1080, 'refreshRate': 120});
+            expect(call.arguments, {'width': 1920, 'height': 1080, 'refreshRate': rate});
             return {'sourceId': '2', 'width': 1920, 'height': 1080};
           }
           return null;
@@ -301,10 +322,10 @@ void main() {
         const marker = 'a=x-punk-direct-tcp:1';
         final offer = 'v=0\r\na=x-punk-native-hevc:1\r\n${direct ? '$marker\r\n' : ''}';
         final answer = await HttpOverrides.runWithHttpOverrides(
-          () => SignalClient.sendOffer(invite, offer, profile: (width: 1920, height: 1080, fps: 120)),
+          () => SignalClient.sendOffer(invite, offer, profile: (width: 1920, height: 1080, fps: rate)),
           _LoopbackHttpOverrides(),
         );
-        expect(answer, contains('a=x-punk-native-hevc:1'));
+        expect(answer, contains('a=x-punk-native-hevc:1 1920 1080 $rate'));
         expect(answer.contains(marker), direct);
       });
     }

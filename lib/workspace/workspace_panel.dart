@@ -50,6 +50,41 @@ class WorkspacePanel extends StatelessWidget {
   }
 }
 
+/// Shared rounded ink surface for device rows and workspace actions.
+class WorkspaceTile extends StatelessWidget {
+  const WorkspaceTile({required this.child, this.accent, super.key});
+
+  final Widget child;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final tint = accent ?? colors.primary;
+    return Material(
+      color: const Color(0xFF191523),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: tint.withValues(alpha: accent == null ? 0.13 : 0.32)),
+      ),
+      child: Ink(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              tint.withValues(alpha: accent == null ? 0.095 : 0.21),
+              tint.withValues(alpha: accent == null ? 0.025 : 0.06),
+            ],
+          ),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
 /// Consistently sized symbol for a workspace action.
 class WorkspaceIcon extends StatelessWidget {
   const WorkspaceIcon({required this.icon, required this.color, super.key});

@@ -50,6 +50,9 @@ class _DesktopPageState extends State<DesktopPage> {
   /// Controller to which the current decision belongs.
   DesktopController? _pairingOwner;
 
+  /// Only alert the Dock once, even when discovery updates before a frame.
+  PairingRequest? _announcedRequest;
+
   /// Whether a post-frame prompt update is already pending.
   bool _pairingUpdateScheduled = false;
 
@@ -102,6 +105,7 @@ class _DesktopPageState extends State<DesktopPage> {
                 onAddDevice: () => unawaited(_openPairing()),
                 onSelectDevice: (device) => unawaited(_selectDevice(device)),
                 onConfigureDevice: (device) => unawaited(_openPairing(device: device)),
+                onForgetDevice: (id, name) => unawaited(_forgetDevice(id, name)),
                 onSelectSaved: (device, {required edit}) => unawaited(_selectSaved(device, edit: edit)),
                 isBusy: _isCommandInProgress,
                 onToggleHosting: _toggleHosting,
@@ -110,6 +114,32 @@ class _DesktopPageState extends State<DesktopPage> {
       );
     },
   );
+
+  /// Capture the paired ID before discovery can reassign an address.
+  Future<void> _forgetDevice(String id, String name) async {
+    final owner = _controller;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.strings.forgetDeviceTitle(name)),
+        content: Text(context.strings.forgetDeviceMessage),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.strings.cancel)),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.strings.forget),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted && identical(owner, _controller)) {
+      await _run(() => owner.forgetDevice(id));
+    }
+  }
 
   /// Never tries to connect using an address from a previous network.
   Future<void> _selectSaved(PairedDevice device, {required bool edit}) async {
@@ -122,16 +152,28 @@ class _DesktopPageState extends State<DesktopPage> {
       );
     }
     if (!mounted || controller != _controller || address == null) return;
-    final size = ViewerDisplay.desktop(View.of(context));
-    await _run(() => controller.connectSavedDevice(device.id, address!, size));
+    await _run(() async {
+      final monitor = await ViewerDisplay.read(controller.readMonitor);
+      if (!mounted || controller != _controller) return;
+      final view = View.of(context);
+      await controller.connectSavedDevice(
+        device.id,
+        address!,
+        ViewerDisplay.desktop(view, monitor: monitor),
+        monitorFps: ViewerDisplay.refreshRate(view, monitor: monitor),
+      );
+    });
   }
 
   /// Opens manual pairing or settings for a discovered device.
-  Future<void> _openPairing({DiscoveredPeer? device}) => showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => PairingDialog(controller: _controller, device: device),
-  );
+  Future<void> _openPairing({DiscoveredPeer? device}) {
+    if (_commandError != null) setState(() => _commandError = null);
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PairingDialog(controller: _controller, device: device),
+    );
+  }
 
   /// Connects trusted hosts directly and opens pairing for unfamiliar hosts.
   Future<void> _selectDevice(DiscoveredPeer device) async {
@@ -140,12 +182,16 @@ class _DesktopPageState extends State<DesktopPage> {
       return;
     }
 
-    final desktop = ViewerDisplay.desktop(View.of(context));
+    final controller = _controller;
     await _run(() async {
+      final monitor = await ViewerDisplay.read(controller.readMonitor);
+      if (!mounted || controller != _controller) return;
+      final view = View.of(context);
       var needsConfirmation = false;
       await _controller.connectDiscovered(
         device.address,
-        desktopSize: desktop,
+        desktopSize: ViewerDisplay.desktop(view, monitor: monitor),
+        monitorFps: ViewerDisplay.refreshRate(view, monitor: monitor),
         confirm: (_) async {
           needsConfirmation = true;
           return false;
@@ -161,6 +207,11 @@ class _DesktopPageState extends State<DesktopPage> {
 
   /// Defers navigation until the current frame has completed.
   void _schedulePairingPrompt() {
+    final request = _controller.pairingRequest;
+    if (_macWindow && request != _announcedRequest) {
+      _announcedRequest = request;
+      if (request != null) unawaited(MacOsDesktopControls.announcePairingRequest());
+    }
     if (_pairingUpdateScheduled) return;
     _pairingUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {

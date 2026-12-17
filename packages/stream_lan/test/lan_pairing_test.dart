@@ -10,41 +10,43 @@ import 'package:test/test.dart';
 void main() {
   group('$LanPairingHost', () {
     test('Returns an encrypted invitation after approval', () async {
-      String? viewerCode;
       final host = await _Pairing.open((request) async {
         expect(request.name, 'Work computer');
-        expect(request.code, viewerCode);
+        expect(request.address, '127.0.0.1');
+        expect(request.platform, Platform.operatingSystem);
         return true;
       });
 
+      final saved = <LanTrustedPeer>[];
       final invitation = await _Pairing.request(
         host.invitation.endpoint.port,
+        saveTrusted: (peer) async => saved.add(peer),
         confirm: (code) async {
-          expect(code, matches(r'^\d{6}$'));
-          viewerCode = code;
+          expect(code, isEmpty);
           return true;
         },
       );
 
       expect(invitation.code, host.invitation.code);
+      expect(saved.single.platform, Platform.operatingSystem);
+      expect(host.trusted.values.single.platform, Platform.operatingSystem);
     });
 
     test('A pasted invitation authenticates pairing before a session', () async {
-      String? viewerCode;
       final host = await _Pairing.open((request) async {
-        expect(request.code, viewerCode);
+        expect(request.address, '127.0.0.1');
+        expect(request.platform, Platform.operatingSystem);
         return true;
       });
       final invitation = await _Pairing.request(
         host.invitation.endpoint.port,
         manualInvitation: host.manualInvitation,
         confirm: (code) async {
-          viewerCode = code;
+          expect(code, isEmpty);
           return true;
         },
       );
 
-      expect(viewerCode, matches(r'^\d{6}$'));
       expect(invitation.code, host.invitation.code);
       expect(invitation.code, isNot(host.manualInvitation.code));
     });
@@ -101,6 +103,19 @@ void main() {
       );
     });
 
+    test('An expired decision returns a timeout and releases the pending request for retry', () async {
+      var expired = true;
+      final host = await _Pairing.open((_) async {
+        if (expired) throw TimeoutException('Approval expired');
+        return true;
+      });
+      final port = host.invitation.endpoint.port;
+      await expectLater(_Pairing.request(port), throwsA(_Pairing.failure(HttpStatus.requestTimeout)));
+      expect(host.trusted, isEmpty);
+      expired = false;
+      expect((await _Pairing.request(port)).code, host.invitation.code);
+    });
+
     test('Host rejection ends the request and permits retry', () async {
       var allowed = false;
       final host = await _Pairing.open((_) async => allowed);
@@ -127,6 +142,31 @@ void main() {
         decision.complete(true);
       }
       expect((await first).code, host.invitation.code);
+    });
+
+    test('Withdrawal closes the pending host prompt and cannot save either key', () async {
+      final shown = Completer<LanPairingRequest>();
+      final cancel = Completer<void>();
+      final allow = Completer<bool>();
+      final host = await _Pairing.open((request) {
+        shown.complete(request);
+        return allow.future;
+      });
+      final pending = LanPairingClient.request(
+        address: '127.0.0.1',
+        port: host.invitation.endpoint.port,
+        name: 'Viewer',
+        deviceId: _Pairing.viewerId,
+        confirm: (_) async => true,
+        cancelPairing: cancel.future,
+        saveTrusted: (_) => fail('The withdrawn request must not be remembered'),
+      );
+      final request = await shown.future;
+      cancel.complete();
+      await expectLater(pending, throwsA(isA<LanPairingException>().having((e) => e.cancelledByViewer, 'cancelledByViewer', true)));
+      await request.ended.timeout(const Duration(seconds: 2));
+      allow.complete(true);
+      expect(host.trusted, isEmpty);
     });
 
     test('Closing the host cancels a pending approval', () async {
@@ -287,10 +327,10 @@ void main() {
 
     test('Rejects obsolete installations and invalid keys without prompting', () async {
       final sharedKey = List.filled(32, 42);
-      final record = (id: _Pairing.hostId, name: 'Host', key: sharedKey);
+      final record = (id: _Pairing.hostId, name: 'Host', platform: null, key: sharedKey);
       final host = await _Pairing.open(
         (_) => fail('Trust failure must never automatically reveal a code'),
-        trusted: {_Pairing.viewerId: (id: _Pairing.viewerId, name: 'Client', key: sharedKey)},
+        trusted: {_Pairing.viewerId: (id: _Pairing.viewerId, name: 'Client', platform: null, key: sharedKey)},
       );
       final port = host.invitation.endpoint.port;
 
@@ -304,7 +344,7 @@ void main() {
 
       final stale = _Pairing.request(
         port,
-        trustedPeer: (id: _Pairing.hostId, name: 'Host', key: List.filled(32, 43)),
+        trustedPeer: (id: _Pairing.hostId, name: 'Host', platform: null, key: List.filled(32, 43)),
         confirm: (_) => fail('Invalid keys must never open a prompt'),
       );
       await expectLater(stale, throwsA(_Pairing.failure(HttpStatus.forbidden)));
@@ -315,7 +355,7 @@ void main() {
       final key = List.filled(32, 42);
       final host = await _Pairing.open(
         (_) => fail('Trusted connections must skip approval'),
-        trusted: {_Pairing.viewerId: (id: _Pairing.viewerId, name: 'Client', key: key)},
+        trusted: {_Pairing.viewerId: (id: _Pairing.viewerId, name: 'Client', platform: null, key: key)},
       );
       final endpoint = host.invitation.endpoint.replace(path: LanPairingHost.path);
       final viewerNonce = _Pairing.bytes(List.filled(16, 4));
@@ -391,7 +431,7 @@ abstract final class _Pairing {
     final manualInvitation = PairingInvitation.create(address: '127.0.0.1', port: server.port);
     final peers = trusted ?? {};
     final pairing = LanPairingHost(
-      invitation: () => invitation,
+      invitation: (_) => invitation,
       manualInvitation: () => manualInvitation,
       isAvailable: isAvailable ?? () => true,
       deviceId: deviceId ?? hostId,

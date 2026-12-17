@@ -4,6 +4,7 @@ import 'package:stream_core/stream_core.dart';
 import '../desktop/desktop_controller.dart';
 import '../desktop/paired_device.dart';
 import '../l10n/strings.dart';
+import 'device_platform_icon.dart';
 import 'hosting_panel.dart';
 import 'workspace_panel.dart';
 
@@ -17,6 +18,7 @@ class DesktopWorkspace extends StatelessWidget {
     required this.onSelectDevice,
     required this.onConfigureDevice,
     required this.onSelectSaved,
+    required this.onForgetDevice,
     required this.isBusy,
     required this.onToggleHosting,
     required this.onOpenInvitation,
@@ -43,6 +45,9 @@ class DesktopWorkspace extends StatelessWidget {
 
   /// Connects to an offline peer, optionally editing its adapter first.
   final void Function(PairedDevice device, {required bool edit}) onSelectSaved;
+
+  /// Asks before removing the local pairing.
+  final void Function(String id, String name) onForgetDevice;
 
   /// Whether a pending command prevents new actions.
   final bool isBusy;
@@ -135,10 +140,10 @@ class DesktopWorkspace extends StatelessWidget {
     );
   }
 
-  /// Presents the workspace title and manual connection action.
+  /// Presents the workspace title.
   Widget _buildHeading(BuildContext context, bool wide) {
     final theme = Theme.of(context);
-    final heading = Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
@@ -154,21 +159,6 @@ class DesktopWorkspace extends StatelessWidget {
         Text(context.strings.devicesHint, style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
       ],
     );
-    final addDevice = FilledButton.icon(
-      onPressed: isBusy ? null : onAddDevice,
-      icon: const Icon(Icons.add_rounded, size: 20),
-      label: Text(context.strings.addDevice),
-    );
-    if (wide) {
-      return Row(
-        children: [
-          Expanded(child: heading),
-          const SizedBox(width: 20),
-          addDevice,
-        ],
-      );
-    }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [heading, const SizedBox(height: 15), addDevice]);
   }
 
   /// Arranges device and hosting controls for the available width.
@@ -177,7 +167,22 @@ class DesktopWorkspace extends StatelessWidget {
       icon: Icons.dns_outlined,
       title: context.strings.networkDevices,
       subtitle: context.strings.selectDevice,
-      children: [_buildDevices(context)],
+      children: [
+        WorkspaceTile(
+          accent: Theme.of(context).colorScheme.primary,
+          child: TextButton.icon(
+            onPressed: isBusy ? null : onAddDevice,
+            style: TextButton.styleFrom(
+              minimumSize: const Size.fromHeight(52),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            icon: const Icon(Icons.add_circle_outline_rounded, size: 21),
+            label: Text(context.strings.addDevice, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildDevices(context),
+      ],
     );
     final hosting = HostingPanel(
       isHosting: controller.hostInvitation != null,
@@ -232,22 +237,37 @@ class DesktopWorkspace extends StatelessWidget {
       );
     }
 
+    // Snapshot pairing state before sorting so both online and offline peers
+    // use the same ordering, independent of discovery heartbeat order.
+    final rows =
+        <({String name, String? id, DiscoveredPeer? nearby, PairedDevice? saved})>[
+          for (final device in devices) (name: device.name, id: controller.pairedDeviceId(device.address), nearby: device, saved: null),
+          for (final device in offline) (name: device.name, id: device.id, nearby: null, saved: device),
+        ]..sort((a, b) {
+          if ((a.id == null) != (b.id == null)) return a.id == null ? 1 : -1;
+          final order = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+          if (order != 0) return order;
+          return (a.id ?? a.nearby!.address).compareTo(b.id ?? b.nearby!.address);
+        });
+
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 320),
       child: ListView.separated(
         shrinkWrap: true,
         primary: false,
-        itemCount: devices.length + offline.length,
+        itemCount: rows.length,
         separatorBuilder: (context, index) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
-          if (index >= devices.length) {
-            final device = offline[index - devices.length];
+          final row = rows[index];
+          if (row.saved case final device?) {
             final waiting = controller.isWaking(device.id);
             final enabled = !isBusy && !waiting;
             return _deviceCard(
               context,
               name: device.name,
+              platform: device.platform,
               waiting: waiting,
+              pairedId: waiting ? null : device.id,
               onTap: enabled ? () => onSelectSaved(device, edit: false) : null,
               trailing: waiting
                   ? IconButton(tooltip: context.strings.cancel, onPressed: controller.cancelWake, icon: const Icon(Icons.close_rounded))
@@ -258,11 +278,13 @@ class DesktopWorkspace extends StatelessWidget {
                     ),
             );
           }
-          final device = devices[index];
+          final device = row.nearby!;
           return _deviceCard(
             context,
             name: device.name,
             address: device.address,
+            platform: controller.platformFor(device.address),
+            pairedId: row.id,
             trailing: controller.isTrustedDiscovered(device.address)
                 ? IconButton(
                     tooltip: context.strings.deviceOptions(device.name),
@@ -283,7 +305,9 @@ class DesktopWorkspace extends StatelessWidget {
     required String name,
     required VoidCallback? onTap,
     required Widget trailing,
+    required String? platform,
     String? address,
+    String? pairedId,
     bool waiting = false,
   }) {
     final theme = Theme.of(context);
@@ -299,13 +323,12 @@ class DesktopWorkspace extends StatelessWidget {
         : waiting
         ? context.strings.deviceWaking
         : context.strings.deviceOffline;
-    return Material(
-      color: colors.surfaceContainerHigh,
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
+    return WorkspaceTile(
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        leading: Icon(online ? Icons.computer_outlined : Icons.bedtime_outlined, color: online ? colors.onSurface : colors.outline),
+        titleAlignment: ListTileTitleAlignment.center,
+        horizontalTitleGap: 12,
+        leading: DevicePlatformIcon(platform),
         title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
         subtitle: Row(
           children: [
@@ -316,7 +339,7 @@ class DesktopWorkspace extends StatelessWidget {
             const SizedBox(width: 6),
             Flexible(
               child: Text(
-                online ? '$status  ·  $address' : status,
+                [status, ?platformLabel(platform), ?address].join('  ·  '),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
@@ -324,7 +347,19 @@ class DesktopWorkspace extends StatelessWidget {
             ),
           ],
         ),
-        trailing: trailing,
+        trailing: pairedId == null
+            ? trailing
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  trailing,
+                  IconButton(
+                    tooltip: context.strings.forgetDevice(name),
+                    onPressed: isBusy ? null : () => onForgetDevice(pairedId, name),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                  ),
+                ],
+              ),
         onTap: onTap,
       ),
     );

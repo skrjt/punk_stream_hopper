@@ -3,7 +3,7 @@ import 'package:stream_core/stream_core.dart';
 import 'desktop_client_session.dart';
 
 /// Additional viewer options supported by a host with pairing.
-typedef ViewerOptions = ({StreamProfile? profile, StreamDesktopSize? desktopSize, bool tcpOnly, bool lanOnly});
+typedef ViewerOptions = ({StreamProfile? profile, StreamDesktopSize? desktopSize, bool tcpOnly, bool lanOnly, Future<void>? cancelPairing});
 
 /// Discovery and pairing capabilities beyond a basic invitation.
 abstract interface class PairingGateway {

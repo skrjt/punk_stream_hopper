@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:flutter/services.dart' show MissingPluginException, PlatformException;
 import 'package:stream_core/stream_core.dart';
 
 import 'desktop_controller.dart';
@@ -16,6 +17,30 @@ abstract final class ViewerDisplay {
     } on TypeError {
       return view.platformDispatcher.displays.singleOrNull;
     }
+  }
+
+  /// Query the monitor containing the window, including after a monitor move.
+  static Future<ViewerMonitor?> read(Future<ViewerMonitor?> Function()? native) async {
+    try {
+      return await native?.call();
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Keep non-preset rates such as 75 and 144 Hz. Some drivers report 0 or 1
+  /// instead of a refresh rate while switching displays.
+  static int refreshRate(FlutterView view, {ViewerMonitor? monitor}) {
+    final native = monitor?.refreshRate;
+    final flutter = screen(view)?.refreshRate;
+    final rate = native != null && native > 1
+        ? native
+        : flutter != null && flutter.isFinite && flutter > 1
+        ? flutter.round()
+        : automaticStreamProfile.fps;
+    return rate.clamp(1, maxStreamFrameRate);
   }
 
   /// Use the physical window size if the monitor is unknown or not ready.

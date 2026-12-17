@@ -47,10 +47,10 @@ class WindowsDesktopControls {
   /// Encrypts trust data for the current Windows user.
   Future<Uint8List> protectTrustState(String scope, Uint8List data) => _transformTrustState('protectTrustState', scope, data);
 
-  /// Decrypts trust data for the same installation and user.
+  /// Decrypts trust data for the same scope and user.
   Future<Uint8List> unprotectTrustState(String scope, Uint8List data) => _transformTrustState('unprotectTrustState', scope, data);
 
-  /// Protects or opens installation data for the current Windows user.
+  /// Protects or opens pairing data for the current Windows user.
   Future<Uint8List> _transformTrustState(String method, String scope, Uint8List data) async {
     final result = await _channel.invokeMethod<Uint8List>(method, {'scope': scope, 'data': data});
     if (result == null || result.isEmpty) {

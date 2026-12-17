@@ -60,6 +60,22 @@ class _Platform implements RemoteDesktopPlatform<_Client>, HostGateway {
   Future<void> close() => deviceEvents.close();
 }
 
+class _ApprovalHost extends _Platform implements DiscoverableHost, HostSession {
+  late Future<bool> Function(PairingRequest) requestApproval;
+
+  @override
+  PairingInvitation get invitation => PairingInvitation.create(address: '127.0.0.1', port: 44112);
+
+  @override
+  Future<HostSession> startDiscoverableHosting({
+    required Future<bool> Function(PairingRequest) approve,
+    required VoidCallback onInvitationChanged,
+  }) async {
+    requestApproval = approve;
+    return this;
+  }
+}
+
 class _LegacyLanPeer extends _Platform implements PairingGateway {
   bool requestedPairing = false;
 
@@ -103,11 +119,12 @@ class _LegacyLanPeer extends _Platform implements PairingGateway {
 }
 
 class _SleepingHost extends _LegacyLanPeer implements PairedDeviceGateway {
-  static const mac = (id: 'studio', name: 'Mac', wakeAddress: '02:11:22:33:44:55');
+  static const mac = (id: 'studio', name: 'Mac', platform: 'macos', wakeAddress: '02:11:22:33:44:55');
   static const current = '192.168.1.25:49000';
   final packets = <String>[];
   final connections = <String>[];
   StreamDesktopSize? requestedSize;
+  StreamProfile? requestedProfile;
   Completer<_Client>? firstAttempt;
   Completer<bool>? sending;
 
@@ -133,12 +150,35 @@ class _SleepingHost extends _LegacyLanPeer implements PairedDeviceGateway {
   }) async {
     connections.add(endpoint);
     requestedSize = options.desktopSize;
+    requestedProfile = options.profile;
     if (connections.length == 1 && firstAttempt != null) return firstAttempt!.future;
     return _Client();
   }
 }
 
 void main() {
+  test('No decision within 45 seconds clears the prompt and reports expiry instead of denial', () async {
+    final host = _ApprovalHost();
+    final receiver = DesktopSessionController(platform: host, fullscreen: (_) async {});
+    await receiver.startHosting();
+    final ended = Completer<void>();
+    final request = runZoned(
+      () => host.requestApproval((name: 'Guest', address: '192.168.1.25', platform: 'linux', ended: ended.future)),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, delay, callback) {
+          expect(delay, const Duration(seconds: 45));
+          return parent.createTimer(zone, Duration.zero, callback);
+        },
+      ),
+    );
+    expect(receiver.pairingRequest, isNotNull);
+    await expectLater(request, throwsA(isA<TimeoutException>()));
+    ended.complete();
+    expect(receiver.pairingRequest, isNull);
+    await receiver.shutdown();
+    receiver.dispose();
+  });
+
   group('$DesktopSessionController', () {
     final invitation = PairingInvitation.create(address: '127.0.0.1', port: 41000).code;
     late _Platform platform;
@@ -170,8 +210,23 @@ void main() {
         client.dispose();
       });
 
+      test('Auto uses the real monitor rate and explicit limits remain independent', () async {
+        await client.connectDiscovered(_SleepingHost.current, desktopSize: size, monitorFps: 165, confirm: (_) async => false);
+        expect(sleeping.requestedProfile, (width: 1920, height: 1080, fps: 165));
+        await client.disconnect();
+        const limit = (width: 1280, height: 720, fps: 30);
+        await client.connectDiscovered(
+          _SleepingHost.current,
+          desktopSize: size,
+          monitorFps: 165,
+          profile: limit,
+          confirm: (_) async => false,
+        );
+        expect(sleeping.requestedProfile, limit);
+      });
+
       testWidgets('One click waits for the same identity and connects using the new endpoint', (tester) async {
-        final connecting = client.connectSavedDevice(mac.id, mac.wakeAddress, size);
+        final connecting = client.connectSavedDevice(mac.id, mac.wakeAddress, size, monitorFps: 75);
         await tester.pump();
         expect(sleeping.packets, [mac.wakeAddress]);
         expect(client.isWaking(mac.id), isTrue);
@@ -183,6 +238,7 @@ void main() {
         await connecting;
         expect(sleeping.connections, [_SleepingHost.current]);
         expect(sleeping.requestedSize, size);
+        expect(sleeping.requestedProfile?.fps, 75);
         expect(client.isConnected, isTrue);
         expect(client.offlineDevices, isEmpty);
         expect(client.isWaking(mac.id), isFalse);

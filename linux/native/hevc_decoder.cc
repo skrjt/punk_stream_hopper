@@ -656,7 +656,7 @@ class Channel {
     const auto height = Integer(args, "height");
     const auto fps = Integer(args, "fps");
     if (width < 2 || width > 7680 || width % 2 || height < 2 || height > 7680 ||
-        height % 2 || width * height > 3840 * 2160 || fps < 1 || fps > 120) {
+        height % 2 || width * height > 3840 * 2160 || fps < 1 || fps > 240) {
       return Reject(call);
     }
     auto* texture = static_cast<HevcTexture*>(

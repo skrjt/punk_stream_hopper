@@ -472,7 +472,7 @@ void main() {
       expect(find.text('Display'), findsNothing);
       await tester.tap(find.text('Resolution'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('1440p').last);
+      await tester.tap(find.text('2560x1440').last);
       await tester.pumpAndSettle();
       expect(find.text('Shift'), findsOneWidget);
       expect(find.text('F8'), findsOneWidget);

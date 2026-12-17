@@ -785,6 +785,17 @@ void main() {
       await tester.runAsync(session.close);
     });
 
+    test('WebRTC respects the 30 FPS target even without display dimensions', () async {
+      platform.screenIds = [2];
+      platform.gathersImmediately = true;
+      platform.localType = 'answer';
+      final session = await const DesktopMedia().accept('offer', width: 1920, height: 1080, fps: 30, onInput: (_) {}, onClosed: () {});
+      addTearDown(session.close);
+      final sender = platform.argumentsFor('rtpSenderSetParameters').single as Map;
+      final encodings = sender['parameters']['encodings'] as List;
+      expect(encodings.single, containsPair('maxFramerate', 30));
+    });
+
     test('Captures the selected Mac display with requested FPS and minimum bitrate', () async {
       final previousTarget = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;

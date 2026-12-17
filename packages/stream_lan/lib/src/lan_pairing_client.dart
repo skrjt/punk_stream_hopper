@@ -5,7 +5,7 @@ typedef _SaveWake = Future<void> Function(String hostId, WakeOnLan target);
 
 /// Requests access from a new or previously trusted host.
 abstract final class LanPairingClient {
-  /// Obtains a single-use invitation using a code or existing trust.
+  /// Obtains a single-use invitation using host approval or existing trust.
   static Future<PairingInvitation> request({
     required String address,
     required int port,
@@ -13,6 +13,7 @@ abstract final class LanPairingClient {
     required String deviceId,
     required Future<bool> Function(String code) confirm,
     LanTrustedPeer? trustedPeer,
+    Future<void>? cancelPairing,
     PairingInvitation? manualInvitation,
     required Future<void> Function(LanTrustedPeer) saveTrusted,
     _SaveWake? saveWake,
@@ -26,15 +27,20 @@ abstract final class LanPairingClient {
     client.findProxy = (_) => 'DIRECT';
     try {
       if (trustedPeer != null) {
-        return await _requestTrusted(client, endpoint, viewer.id, trustedPeer, saveWake);
+        try {
+          return await _requestTrusted(client, endpoint, viewer.id, trustedPeer, saveWake);
+        } on LanPairingException catch (error) {
+          if (error.status != HttpStatus.forbidden) rethrow;
+          throw const LanPairingException(HttpStatus.forbidden, savedPairingRejected: true);
+        }
       }
-      return await _requestFirst(client, endpoint, viewer, confirm, saveTrusted, manualInvitation, saveWake);
+      return await _requestFirst(client, endpoint, viewer, confirm, saveTrusted, manualInvitation, saveWake, cancelPairing);
     } finally {
       client.close(force: true);
     }
   }
 
-  /// Pairs with a new host using a code confirmed on both devices.
+  /// Requests approval from a new host. Older hosts still need the legacy code.
   static Future<PairingInvitation> _requestFirst(
     HttpClient client,
     Uri endpoint,
@@ -43,6 +49,7 @@ abstract final class LanPairingClient {
     Future<void> Function(LanTrustedPeer) saveTrusted,
     PairingInvitation? manualInvitation,
     _SaveWake? saveWake,
+    Future<void>? cancelPairing,
   ) async {
     final keyPair = await _PairingCrypto.keyExchange.newKeyPair();
     try {
@@ -51,6 +58,7 @@ abstract final class LanPairingClient {
       final manualProof = manualInvitation?.sign(role: 'pair', nonce: commitment, description: _PairingCrypto.manualDescription(viewer));
       final start = await _post(client, endpoint, {
         'step': 'start',
+        'platform': _localPlatform,
         'deviceId': viewer.id,
         'name': viewer.name,
         'commitment': commitment,
@@ -61,6 +69,7 @@ abstract final class LanPairingClient {
       if (host.id == viewer.id) {
         throw const LanPairingException(HttpStatus.forbidden);
       }
+      final hostPlatform = PeerIdentity.platform(start['hostPlatform']);
       final hostKey = _PairingMessage.decode(start['publicKey'], length: 32);
       final keys = await _PairingCrypto.deriveKeys(
         keyPair: keyPair,
@@ -71,10 +80,12 @@ abstract final class LanPairingClient {
         viewer: viewer,
         host: host,
         manualProof: manualProof,
+        viewerPlatform: hostPlatform == null ? null : _localPlatform,
+        hostPlatform: hostPlatform,
       );
       try {
         var expired = false;
-        final confirmed = await confirm(keys.code).timeout(
+        final confirmed = await confirm(hostPlatform != null ? '' : keys.code).timeout(
           _commitTimeout - _ioTimeout,
           onTimeout: () {
             expired = true;
@@ -94,9 +105,19 @@ abstract final class LanPairingClient {
           if (expired) throw const LanPairingException(HttpStatus.requestTimeout);
           throw const LanPairingException.cancelledByViewer();
         }
-        final finish = await _post(client, endpoint, request).timeout(_approvalTimeout + _ioTimeout);
+        final pending = _post(
+          client,
+          endpoint,
+          request,
+        ).timeout(_approvalTimeout + _ioTimeout, onTimeout: () => throw const LanPairingException(HttpStatus.requestTimeout));
+        final finish = await Future.any([pending, if (cancelPairing != null) cancelPairing.then<Map<String, Object?>?>((_) => null)]);
+        if (finish == null) {
+          final cancelProof = await _PairingCrypto.firstProof(keys, confirm: false);
+          await _cancelFirst(client, endpoint, {...request, 'step': 'cancel', 'proof': _PairingMessage.encode(cancelProof.bytes)});
+          throw const LanPairingException.cancelledByViewer();
+        }
         final response = await _PairingCrypto.decryptInvitation(finish, keys.invitationKey, keys.transcript, endpoint);
-        await saveTrusted((id: host.id, name: host.name, key: keys.trustKey));
+        await saveTrusted((id: host.id, name: host.name, platform: hostPlatform, key: keys.trustKey));
         if (response.wake case final wake?) await saveWake?.call(host.id, wake);
         return response.invitation;
       } finally {

@@ -28,7 +28,7 @@ final class NativeHevcDecoder: NSObject, FlutterPlugin {
     switch call.method {
     case "createNativeHevcDecoder":
       guard let width = values["width"] as? Int, let height = values["height"] as? Int,
-        let fps = values["fps"] as? Int, (1...60).contains(fps) || fps == 90 || fps == 120,
+        let fps = values["fps"] as? Int, (1...240).contains(fps),
         (2...7680).contains(width), (2...7680).contains(height),
         width.isMultiple(of: 2), height.isMultiple(of: 2), width * height <= 3840 * 2160,
         VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC), let textures

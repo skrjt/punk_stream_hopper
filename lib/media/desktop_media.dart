@@ -57,7 +57,7 @@ class DesktopMedia {
   /// Accepts an authorized offer and starts screen capture.
   ///
   /// Dimensions bound the encoded image in pixels while preserving the source
-  /// aspect ratio when known. [fps] limits the number of frames per second.
+  /// aspect ratio when known. [fps] is the target and ceiling for outgoing video.
   Future<MediaHostSession> accept(
     String offer, {
     required int width,
@@ -69,7 +69,7 @@ class DesktopMedia {
   }) async {
     RangeError.checkValueInInterval(width, 1, 16384, 'width');
     RangeError.checkValueInInterval(height, 1, 16384, 'height');
-    RangeError.checkValueInInterval(fps, 1, 240, 'fps');
+    RangeError.checkValueInInterval(fps, 1, maxStreamFrameRate, 'fps');
     if (_HevcDescription.nativeHevc.hasMatch(offer)) {
       return _acceptNativeHevc(offer, (width: width, height: height, fps: fps), onInput, onClosed, directTcpAddress);
     }
@@ -87,13 +87,16 @@ class DesktopMedia {
         'video': {
           'deviceId': {'exact': sourceId},
           // Keep capture ready for live quality changes. The sender limits output FPS.
-          'mandatory': {'frameRate': 60.0},
+          'mandatory': {'frameRate': display == null ? fps.toDouble() : 60.0},
         },
       });
       final track = capture.getVideoTracks().single;
       final sender = await peer.addTrack(track, capture);
       if (display != null) {
         await _fitEncoding(sender, display, (width: width, height: height, fps: fps));
+      } else {
+        // Source dimensions are optional, but the negotiated frame rate is not.
+        await _limitEncoding(sender, scale: 1, fps: fps);
       }
 
       final answer = await _IceCandidates.gather(peer, await peer.createAnswer(), tcpOnly: _IceCandidates.offersOnlyTcp(offer));

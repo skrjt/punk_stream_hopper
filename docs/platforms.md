@@ -95,7 +95,7 @@ To check Windows → macOS on two computers, focus the image and try Win+Space a
 
 | Platform | Planned roles | Implementation |
 | --- | --- | --- |
-| Linux | Viewer and single-monitor X11 host | GTK window controls, WebRTC or X11 capture, FFmpeg HEVC, XTest input and process-local trust. Wayland supports viewing only. |
+| Linux | Viewer and single-monitor X11 host | GTK window controls, WebRTC or X11 capture, FFmpeg HEVC, XTest input and Secret Service for pairing keys. Wayland supports viewing only. |
 | Windows | Viewer and host | WebRTC or DXGI capture, Media Foundation HEVC, D3D11 textures and native input. |
 | macOS | Viewer and host | ScreenCaptureKit, VideoToolbox HEVC encoding and decoding, virtual displays and native input. |
 | Android | Viewer first | Kotlin adapter with an optional native media module. Add hosting separately. MediaProjection requires system consent for each capture session. Audio capture depends on the source policy. [MediaProjection](https://developer.android.com/media/grow/media-projection) · [Audio capture](https://developer.android.com/media/platform/av-capture) |

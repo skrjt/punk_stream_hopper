@@ -36,6 +36,8 @@ abstract final class _PairingCrypto {
     required _Identity viewer,
     required _Identity host,
     String? manualProof,
+    String? viewerPlatform,
+    String? hostPlatform,
   }) async {
     final transcript = utf8.encode(
       jsonEncode([
@@ -44,6 +46,7 @@ abstract final class _PairingCrypto {
         [viewer.id, viewer.name, _PairingMessage.encode(viewerKey)],
         [host.id, host.name, _PairingMessage.encode(hostKey)],
         if (manualProof != null) ['manual', manualProof],
+        if (viewerPlatform != null) ['platform', viewerPlatform, hostPlatform],
       ]),
     );
     final salt = await sha256.hash(transcript);

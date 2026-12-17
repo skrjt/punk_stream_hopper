@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show HttpStatus;
 import 'dart:ui' show KeyData, KeyEventType;
 
 import 'package:flutter/gestures.dart';
@@ -12,6 +13,7 @@ import 'package:punk_stream_hopper/platform/windows_desktop_controls.dart';
 import 'package:punk_stream_hopper/workspace/desktop_page.dart';
 import 'package:punk_stream_hopper/workspace/punk_stream_app.dart';
 import 'package:stream_core/stream_core.dart';
+import 'package:stream_lan/stream_lan.dart' show LanPairingException;
 
 class _DesktopFake extends DesktopController {
   @override
@@ -27,10 +29,12 @@ class _DesktopFake extends DesktopController {
   List<DiscoveredPeer> devices = [];
   @override
   List<PairedDevice> offlineDevices = [];
+  final monitorRates = <int?>[];
   final wakeRequests = <(String, String)>[];
 
   @override
-  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize) async {
+  Future<void> connectSavedDevice(String id, String address, StreamDesktopSize desktopSize, {int? monitorFps}) async {
+    monitorRates.add(monitorFps);
     wakeRequests.add((id, address));
     notifyListeners();
   }
@@ -61,11 +65,29 @@ class _DesktopFake extends DesktopController {
   final connections = <String>[];
   final discoveredConnections = <String>[];
   final trustedAddresses = <String>{};
+  final platforms = <String, String>{};
+
+  @override
+  String? platformFor(String address) => platforms[address];
+  final forgotten = <String>[];
+
+  @override
+  String? pairedDeviceId(String address) => trustedAddresses.contains(address) ? 'online-id' : null;
+
+  @override
+  Future<void> forgetDevice(String id) async {
+    forgotten.add(id);
+    offlineDevices = offlineDevices.where((device) => device.id != id).toList();
+    if (id == 'online-id') trustedAddresses.clear();
+    notifyListeners();
+  }
+
   final connectionProfiles = <StreamProfile?>[];
   final connectionDesktopSizes = <StreamDesktopSize?>[];
   final connectionTransports = <({bool tcpOnly, bool lanOnly})>[];
   final pairingDecisions = <bool>[];
   final viewerDecisions = <bool>[];
+  bool withdrawn = false;
   final keys = <(int, bool)>[];
   final moves = <(double, double)>[];
   final buttons = <(int, bool, double, double)>[];
@@ -94,6 +116,8 @@ class _DesktopFake extends DesktopController {
   Future<void> connect(
     String invitation, {
     StreamProfile? profile,
+    int? monitorFps,
+    Future<void>? cancelPairing,
     StreamDesktopSize? desktopSize,
     bool tcpOnly = false,
     bool lanOnly = false,
@@ -101,6 +125,7 @@ class _DesktopFake extends DesktopController {
   }) async {
     connections.add(invitation);
     connectionProfiles.add(profile);
+    monitorRates.add(monitorFps);
     connectionDesktopSizes.add(desktopSize);
     connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (invitationNeedsConfirmation && (confirm == null || !await _confirmConnection(confirm))) {
@@ -116,13 +141,17 @@ class _DesktopFake extends DesktopController {
   Future<void> connectDiscovered(
     String address, {
     StreamProfile? profile,
+    int? monitorFps,
+    Future<void>? cancelPairing,
     StreamDesktopSize? desktopSize,
     bool tcpOnly = false,
     bool lanOnly = false,
     required Future<bool> Function(String code) confirm,
   }) async {
+    cancelPairing?.then((_) => withdrawn = true);
     discoveredConnections.add(address);
     connectionProfiles.add(profile);
+    monitorRates.add(monitorFps);
     connectionDesktopSizes.add(desktopSize);
     connectionTransports.add((tcpOnly: tcpOnly, lanOnly: lanOnly));
     if (!isTrustedDiscovered(address) && !await _confirmConnection(confirm)) {
@@ -132,7 +161,7 @@ class _DesktopFake extends DesktopController {
   }
 
   Future<bool> _confirmConnection(Future<bool> Function(String code) confirm) async {
-    final approved = await confirm('492108');
+    final approved = await confirm('');
     viewerDecisions.add(approved);
     if (!approved) {
       statusMessage = const DesktopStatus(DesktopEvent.connectFailed);
@@ -145,6 +174,7 @@ class _DesktopFake extends DesktopController {
     isConnecting = true;
     notifyListeners();
     await connectionGate?.future;
+    if (withdrawn) return;
     isConnecting = false;
     statusMessage = connectionError;
     isConnected = statusMessage == null;
@@ -278,6 +308,26 @@ void main() {
       expect(invitation, findsOneWidget);
     });
 
+    testWidgets('macOS requests attention once per incoming approval', (tester) async {
+      const channel = MethodChannel('punk_stream_hopper/macos');
+      final calls = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      controller.hostInvitation = 'punk://local-invitation';
+      await showWorkspace(tester);
+      expect(calls, isEmpty);
+      final request = (name: 'Guest', address: '192.168.1.25', platform: 'linux', ended: Completer<void>().future);
+      controller.updatePairingRequest(request);
+      controller.updatePairingRequest(request);
+      expect(calls, ['announcePairingRequest']);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Deny'));
+      await tester.pumpAndSettle();
+      expect(calls, ['announcePairingRequest']);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
     testWidgets('macOS asks how to close only during hosting and preserves the invitation', (tester) async {
       await showWorkspace(tester);
       const channel = MethodChannel('punk_stream_hopper/macos/window');
@@ -376,7 +426,7 @@ void main() {
       expect(find.text('Add computer'), findsNothing);
     });
 
-    testWidgets('Invitation pairing also waits for viewer confirmation', (tester) async {
+    testWidgets('Invitation pairing immediately requests host approval', (tester) async {
       controller.invitationNeedsConfirmation = true;
       controller.connectionGate = Completer<void>();
       await showWorkspace(tester);
@@ -384,22 +434,15 @@ void main() {
       expect(find.text('Host display'), findsNothing);
       await tester.enterText(invitation, 'punk://remote-invitation');
       await tester.pump();
-      final localRoute = find.text('Local network only');
-      await tester.ensureVisible(localRoute);
-      await tester.tap(localRoute);
+      expect(find.text('Local network only'), findsNothing);
 
       await tester.tap(connect);
       await tester.pump();
 
       expect(controller.connections, ['punk://remote-invitation']);
-      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: true)]);
-      expect(find.text('492108', findRichText: true), findsOneWidget);
-      expect(controller.viewerDecisions, isEmpty);
-      expect(surface, findsNothing);
-
-      await tester.tap(find.text('Confirm'));
-      await tester.pump();
-
+      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: false)]);
+      expect(find.text('492108', findRichText: true), findsNothing);
+      expect(find.text('Confirm'), findsNothing);
       expect(controller.viewerDecisions, [true]);
       expect(find.text('Waiting for approval on the other computer.'), findsOneWidget);
       expect(surface, findsNothing);
@@ -409,7 +452,7 @@ void main() {
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Shows the code and waits for viewer confirmation', (tester) async {
+    testWidgets('Requests access once and waits for the host', (tester) async {
       controller.devices = [(name: 'Other computer', address: '192.168.1.4:44112')];
       controller.connectionGate = Completer<void>();
       await showWorkspace(tester);
@@ -430,13 +473,8 @@ void main() {
 
       expect(controller.discoveredConnections, ['192.168.1.4:44112']);
       expect(controller.connectionProfiles, [null]);
-      expect(find.text('492108', findRichText: true), findsOneWidget);
-      expect(find.text('Waiting for approval on the other computer.'), findsNothing);
-      expect(controller.viewerDecisions, isEmpty);
-
-      await tester.tap(find.text('Confirm'));
-      await tester.pump();
-
+      expect(find.text('492108', findRichText: true), findsNothing);
+      expect(find.text('Confirm'), findsNothing);
       expect(controller.viewerDecisions, [true]);
       expect(find.text('Waiting for approval on the other computer.'), findsOneWidget);
 
@@ -445,24 +483,107 @@ void main() {
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Viewer can cancel after receiving the code', (tester) async {
+    testWidgets('Timeout closes the waiting dialog and leaves the reason in the workspace', (tester) async {
       controller.devices = [(name: 'Other computer', address: '192.168.1.4:44112')];
+      controller.connectionGate = Completer<void>();
+      controller.connectionError = const DesktopStatus(DesktopEvent.connectFailed, error: LanPairingException(HttpStatus.requestTimeout));
       await showWorkspace(tester);
       await tester.tap(find.text('Other computer'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Request access'));
+      await tester.pump();
+      expect(find.text('Waiting for approval on the other computer.'), findsOneWidget);
+
+      controller.connectionGate!.complete();
       await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Connection request timed out'), findsOneWidget);
+      expect(controller.withdrawn, isFalse);
+      expect(surface, findsNothing);
+
+      await tester.tap(find.text('Other computer'));
+      await tester.pumpAndSettle();
+      expect(find.text('Request access'), findsOneWidget);
+    });
+
+    testWidgets('Viewer can withdraw a pending request', (tester) async {
+      controller.devices = [(name: 'Other computer', address: '192.168.1.4:44112')];
+      await showWorkspace(tester);
+      await tester.tap(find.text('Other computer'));
+      await tester.pumpAndSettle();
+      controller.connectionGate = Completer<void>();
+      await tester.tap(find.text('Request access'));
+      await tester.pump();
 
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 
-      expect(controller.viewerDecisions, [false]);
+      expect(controller.viewerDecisions, [true]);
+      expect(controller.withdrawn, isTrue);
+      controller.connectionGate!.complete();
       expect(find.text('Pair with a computer'), findsNothing);
       expect(surface, findsNothing);
     });
 
+    testWidgets('Paired devices sort first across online and offline states', (tester) async {
+      controller.devices = [
+        (name: 'Beta', address: '192.168.0.3:9'),
+        (name: 'Zulu', address: '192.168.0.2:9'),
+        (name: 'alpha', address: '192.168.0.1:9'),
+      ];
+      controller.trustedAddresses.add('192.168.0.2:9');
+      controller.platforms['192.168.0.2:9'] = 'windows';
+      controller.platforms['192.168.0.1:9'] = 'linux';
+      controller.offlineDevices = [(id: 'offline', name: 'studio', platform: 'macos', wakeAddress: null)];
+      await showWorkspace(tester);
+      final positions = [
+        for (final name in ['studio', 'Zulu', 'alpha', 'Beta']) tester.getCenter(find.text(name)).dy,
+      ];
+      expect(positions, orderedEquals([...positions]..sort()));
+      for (final os in ['macOS', 'Windows', 'Linux']) {
+        expect(find.byTooltip(os), findsOneWidget);
+      }
+      final row = find.ancestor(of: find.text('Zulu'), matching: find.byType(ListTile));
+      expect(tester.getCenter(find.byTooltip('Windows')).dy, closeTo(tester.getCenter(row).dy, 1));
+      expect(tester.getCenter(find.text('Add computer')).dy, lessThan(positions.first));
+    });
+
+    testWidgets('Forgetting a paired host requires confirmation and leaves nearby hosts discoverable', (tester) async {
+      const address = '192.168.1.4:44112';
+      controller.devices = [(name: 'Online Mac', address: address), (name: 'Nearby PC', address: '192.168.1.5:44112')];
+      controller.trustedAddresses.add(address);
+      controller.offlineDevices = [(id: 'offline-id', name: 'Offline Mac', platform: 'macos', wakeAddress: null)];
+      await showWorkspace(tester, size: const Size(380, 750));
+      expect(find.byTooltip('Forget Nearby PC'), findsNothing);
+      final remove = find.byTooltip('Forget Online Mac');
+      await tester.ensureVisible(remove);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(find.text('Forget Online Mac?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(controller.forgotten, isEmpty);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Forget'));
+      await tester.pumpAndSettle();
+      expect(controller.forgotten, ['online-id']);
+      expect(find.text('Online Mac'), findsOneWidget);
+      expect(remove, findsNothing);
+      final offline = find.byTooltip('Forget Offline Mac');
+      await tester.ensureVisible(offline);
+      await tester.tap(offline);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Forget'));
+      await tester.pumpAndSettle();
+      expect(controller.forgotten, ['online-id', 'offline-id']);
+      expect(find.text('Offline Mac'), findsNothing);
+      expect(controller.discoveredConnections, isEmpty);
+      expect(controller.wakeRequests, isEmpty);
+    });
+
     testWidgets('An offline device uses wake setup before it reappears at a new address', (tester) async {
-      controller.offlineDevices = [(id: 'paired', name: 'Studio Mac', wakeAddress: null)];
+      controller.offlineDevices = [(id: 'paired', name: 'Studio Mac', platform: 'macos', wakeAddress: null)];
       await showWorkspace(tester);
       expect(find.text('No devices yet'), findsNothing);
       expect(find.textContaining('Offline'), findsOneWidget);
@@ -488,7 +609,7 @@ void main() {
     });
 
     testWidgets('Selecting a saved adapter starts a connection without an extra action', (tester) async {
-      controller.offlineDevices = [(id: 'paired', name: 'Studio Mac', wakeAddress: '02:11:22:33:44:55')];
+      controller.offlineDevices = [(id: 'paired', name: 'Studio Mac', platform: 'macos', wakeAddress: '02:11:22:33:44:55')];
       await showWorkspace(tester, size: const Size(380, 700));
       await tester.ensureVisible(find.text('Studio Mac'));
       await tester.tap(find.text('Studio Mac'));
@@ -515,7 +636,7 @@ void main() {
       expect(surface, findsOneWidget);
     });
 
-    testWidgets('Trusted computers offer local routing without a display selector', (tester) async {
+    testWidgets('Trusted devices use automatic routing without a display selector', (tester) async {
       const address = '192.168.1.4:44112';
       controller.devices = [(name: 'Other computer', address: address)];
       controller.trustedAddresses.add(address);
@@ -528,14 +649,12 @@ void main() {
       expect(invitation, findsNothing);
       expect(find.text('Connect by invitation'), findsNothing);
       expect(find.text('Host display'), findsNothing);
-      final localRoute = find.text('Local network only');
-      await tester.ensureVisible(localRoute);
-      await tester.tap(localRoute);
+      expect(find.text('Local network only'), findsNothing);
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.discoveredConnections, [address]);
-      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: true)]);
+      expect(controller.connectionTransports, [(tcpOnly: false, lanOnly: false)]);
       expect(controller.viewerDecisions, isEmpty);
       expect(surface, findsOneWidget);
     });
@@ -565,13 +684,14 @@ void main() {
       await tester.tap(find.byTooltip('Connection settings for Studio Mac'));
       await tester.pumpAndSettle();
       expect(find.text('Host display'), findsNothing);
-      await selectSetting(tester, 'Frame rate', 'Match monitor refresh rate (60 FPS)');
-      monitor = (width: 5120, height: 1440, refreshRate: 120);
+      expect(find.text('Auto (60 FPS)'), findsOneWidget);
+      monitor = (width: 5120, height: 1440, refreshRate: 144);
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
-      expect(controller.connectionProfiles, [(width: 5120, height: 1440, fps: 120)]);
+      expect(controller.connectionProfiles, [null]);
+      expect(controller.monitorRates, [144]);
     });
 
     testWidgets('Windows queries the monitor containing the window', (tester) async {
@@ -588,12 +708,28 @@ void main() {
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
       expect(find.text('Host display'), findsNothing);
-      await selectSetting(tester, 'Frame rate', 'Match monitor refresh rate (120 FPS)');
+      await tester.pump();
+      expect(find.text('Auto (120 FPS)'), findsOneWidget);
       await tester.tap(connect);
       await tester.pumpAndSettle();
 
       expect(controller.connectionDesktopSizes, [(width: 5120, height: 1440)]);
-      expect(controller.connectionProfiles, [(width: 5120, height: 1440, fps: 120)]);
+      expect(controller.connectionProfiles, [null]);
+      expect(controller.monitorRates, [120]);
+    });
+
+    testWidgets('Auto refreshes the monitor even with both resolutions explicitly selected', (tester) async {
+      var hz = 60;
+      controller.readMonitor = () async => (width: 3840, height: 2160, refreshRate: hz);
+      await showWorkspace(tester);
+      await openPairing(tester);
+      await tester.enterText(invitation, 'punk://remote-invitation');
+      await selectSetting(tester, 'Desktop resolution', '3840x2160');
+      await selectSetting(tester, 'Resolution', '1920x1080');
+      hz = 165;
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
+      expect(controller.connectionProfiles, [(width: 1920, height: 1080, fps: 165)]);
     });
 
     testWidgets('Sends resolution and FPS with an invitation', (tester) async {
@@ -601,7 +737,7 @@ void main() {
       await openPairing(tester);
       await tester.enterText(invitation, 'punk://remote-invitation');
 
-      await selectSetting(tester, 'Resolution', '1440p');
+      await selectSetting(tester, 'Resolution', '2560x1440');
       await selectSetting(tester, 'Frame rate', '30 FPS');
       await tester.tap(connect);
       await tester.pumpAndSettle();
@@ -641,7 +777,7 @@ void main() {
 
       await tester.enterText(desktopWidth, '5000');
       await tester.pump();
-      await selectSetting(tester, 'Resolution', '2560 × 720');
+      await selectSetting(tester, 'Resolution', '2560x720');
       await selectSetting(tester, 'Frame rate', '60 FPS');
       await tester.tap(connect);
       await tester.pumpAndSettle();
@@ -650,27 +786,25 @@ void main() {
       expect(controller.connectionProfiles, [(width: 2560, height: 720, fps: 60)]);
     });
 
-    testWidgets('Host enters a code to approve requests while viewing', (tester) async {
+    testWidgets('Host reviews the device and approves directly while viewing', (tester) async {
       controller.isConnected = true;
       controller.hostInvitation = 'punk://local-invitation';
       await showWorkspace(tester);
-      controller.updatePairingRequest((name: 'Guest computer', code: '724150'));
+      controller.updatePairingRequest((
+        name: 'Guest computer',
+        platform: 'linux',
+        address: '192.168.1.25',
+        ended: Completer<void>().future,
+      ));
       await tester.pumpAndSettle();
 
       expect(find.text('Connection request'), findsOneWidget);
       expect(find.text('724150', findRichText: true), findsNothing);
-      final codeField = find.widgetWithText(TextField, 'Pairing code');
+      expect(find.text('Guest computer'), findsOneWidget);
+      expect(find.textContaining('Linux  ·  192.168.1.25'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
       final approve = find.widgetWithText(FilledButton, 'Allow');
-      expect(tester.widget<FilledButton>(approve).onPressed, isNull);
-
-      await tester.enterText(codeField, '111111');
-      await tester.pumpAndSettle();
-      expect(find.text('The code does not match'), findsOneWidget);
-      expect(tester.widget<FilledButton>(approve).onPressed, isNull);
       expect(controller.pairingDecisions, isEmpty);
-
-      await tester.enterText(codeField, '724150');
-      await tester.pumpAndSettle();
       await tester.tap(approve);
       await tester.pumpAndSettle();
 
@@ -679,9 +813,24 @@ void main() {
       expect(surface, findsOneWidget);
     });
 
+    testWidgets('Deny dismisses the host request without granting access', (tester) async {
+      await showWorkspace(tester);
+      controller.updatePairingRequest((name: 'Guest computer', platform: null, address: '192.168.1.25', ended: Completer<void>().future));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Deny'));
+      await tester.pumpAndSettle();
+      expect(controller.pairingDecisions, [false]);
+      expect(find.text('Connection request'), findsNothing);
+    });
+
     testWidgets('Rejects expired requests', (tester) async {
       await showWorkspace(tester);
-      controller.updatePairingRequest((name: 'Guest computer', code: '724150'));
+      controller.updatePairingRequest((
+        name: 'Guest computer',
+        platform: 'linux',
+        address: '192.168.1.25',
+        ended: Completer<void>().future,
+      ));
       await tester.pumpAndSettle();
       expect(find.text('Connection request'), findsOneWidget);
 

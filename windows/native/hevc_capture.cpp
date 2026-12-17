@@ -93,6 +93,7 @@ class Capture {
   bool Run(bool probe, const std::atomic<bool>& stop,
            std::atomic<bool>& key_frame,
            const std::function<void(EncodedFrame)>& emit) {
+    const auto interval = (1000000 + profile_.fps - 1) / profile_.fps;
     auto next = CaptureClockUs();
     auto last_output = next;
     unsigned requests = 0;
@@ -144,8 +145,7 @@ class Capture {
       }
       if (!Submit()) return false;
       --requests;
-      next = (now - next > 1000000 / profile_.fps ? now : next) +
-             1000000 / profile_.fps;
+      next = (now - next >= interval ? now : next) + interval;
     }
     return !probe;
   }
@@ -427,7 +427,7 @@ bool RunHevcCapture(const CaptureProfile& profile, bool probe,
       profile.width > 7680 || profile.height > 7680 ||
       profile.width * profile.height > 8294400 ||
       profile.width % 2 || profile.height % 2 ||
-      !profile.fps || profile.fps > 120 || !profile.bitrate) {
+      !profile.fps || profile.fps > 240 || !profile.bitrate) {
     return false;
   }
   CHECK_HR(CoInitializeEx(nullptr, COINIT_MULTITHREADED));

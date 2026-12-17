@@ -12,7 +12,7 @@ import '../media/media_failure.dart';
 import '../platform/native_hevc_controls.dart';
 import 'background_host.dart';
 import 'desktop_client_session.dart';
-import 'install_trust_store.dart';
+import 'device_trust_store.dart';
 import 'paired_device.dart';
 import 'pairing_gateway.dart';
 
@@ -65,8 +65,8 @@ abstract class LanDesktopPlatform
   /// Local announcements and observations, when available.
   final LanDiscovery? _discovery;
 
-  /// Installation identity and authenticated peers.
-  final InstallTrustStore? _trust;
+  /// Device identity and authenticated peers.
+  final DeviceTrustStore? _trust;
 
   /// Physical viewer dimensions at connection time.
   final Size? Function()? _viewerDisplay;
@@ -151,7 +151,16 @@ abstract class LanDesktopPlatform
         nativeHevc: await _captureMode(),
         pairing: trust == null || approve == null
             ? null
-            : (deviceId: trust.deviceId, deviceName: localName, findTrusted: trust.find, saveTrusted: trust.remember, approve: approve),
+            : (
+                deviceId: trust.deviceId,
+                deviceName: localName,
+                findTrusted: trust.find,
+                saveTrusted: (peer) async {
+                  await trust.remember(peer);
+                  onInvitationChanged?.call();
+                },
+                approve: approve,
+              ),
         onOffer: (offer, requested) => host.acceptOffer(offer, requested ?? profile, null),
         // The wire signature includes the legacy layout, but only the host selects a display.
         onDesktopOffer: (offer, requested, _, size) => host.acceptOffer(offer, requested ?? profile, size),
@@ -161,7 +170,7 @@ abstract class LanDesktopPlatform
       rethrow;
     }
     try {
-      host.watchTarget(targetLost);
+      host.watchTarget(targetLost, trust?.revocations);
       host.advertise();
       return host;
     } catch (_) {
@@ -201,14 +210,29 @@ abstract class LanDesktopPlatform
           remoteLanAddress: lanOnly ? invitation.endpoint.host : null,
         );
     try {
-      final answer = await SignalClient.sendOffer(
+      Future<String> send(StreamProfile? requested) => SignalClient.sendOffer(
         invitation,
         session.offer,
-        profile: encoding,
-        // Explicit for older Mac hosts whose default is mirroring.
+        profile: requested,
         displayMode: StreamDisplayMode.virtualPrimary,
         desktopSize: desktop,
       );
+      late final String answer;
+      try {
+        answer = await send(encoding);
+      } on SignalException catch (error) {
+        // Older hosts reject non-preset rates before consuming the invitation.
+        // Never retry authentication failures or change the display layout.
+        if (error.status != HttpStatus.badRequest || encoding == null || encoding.fps <= 60 || encoding.fps == 90 || encoding.fps == 120) {
+          rethrow;
+        }
+        final fallback = encoding.fps > 120
+            ? 120
+            : encoding.fps > 90
+            ? 90
+            : 60;
+        answer = await send((width: encoding.width, height: encoding.height, fps: fallback));
+      }
       await session.complete(answer);
       await session.waitUntilReady();
       return MediaDesktopClientSession(session, desktop);
@@ -310,6 +334,12 @@ abstract class LanDesktopPlatform
     final desktop = options.desktopSize ?? _viewerDesktopSize();
     final trust = _trust;
     if (trust == null) throw StateError('Pairing unavailable');
+    var cancelled = false;
+    unawaited(
+      options.cancelPairing?.then((_) {
+        cancelled = true;
+      }),
+    );
     final ticket = await LanPairingClient.request(
       address: endpoint.host,
       port: endpoint.port,
@@ -317,11 +347,16 @@ abstract class LanDesktopPlatform
       deviceId: trust.deviceId,
       confirm: confirm,
       trustedPeer: trustedPeer,
+      cancelPairing: options.cancelPairing,
       manualInvitation: invitation,
       saveTrusted: trust.remember,
       saveWake: trust.learnWake,
     );
-    return _connectViewer(ticket, options, onClosed, desktop);
+    if (cancelled) throw const LanPairingException.cancelledByViewer();
+    final session = await _connectViewer(ticket, options, onClosed, desktop);
+    if (!cancelled) return session;
+    await session.close();
+    throw const LanPairingException.cancelledByViewer();
   }
 
   /// Applies the selected transport and desktop settings to an invitation.
@@ -343,11 +378,19 @@ abstract class LanDesktopPlatform
   bool isTrustedDiscovered(String endpoint) => _trustedPeerAt(endpoint) != null;
 
   @override
+  String? platformFor(String address) => _trustedPeerAt(address)?.platform ?? _discovery?.platformFor(address);
+
+  @override
   String? pairedDeviceId(String address) => _trustedPeerAt(address)?.id;
 
   @override
   List<PairedDevice> offlineDevices(List<DiscoveredPeer> online) =>
       _trust?.offlineDevices({for (final device in online) ?_discovery?.deviceIdFor(device.address)}) ?? const [];
+
+  @override
+  Future<void> forgetDevice(String id) async {
+    await _trust?.forget(id);
+  }
 
   @override
   Future<bool> wakeDevice(String id, String address) async {
@@ -395,8 +438,11 @@ final class MediaDesktopClientSession implements StreamingSession {
   Future<StreamProfile> updateStreamProfile(StreamProfile profile) => _media.updateStreamProfile(profile);
 
   @override
-  StreamProfile encodingProfile(StreamProfile? quality) =>
-      StreamGeometry.viewerEncoding(quality, requestedDesktopSize) ?? automaticStreamQuality;
+  StreamProfile encodingProfile(StreamProfile? quality) {
+    if (_media.nativeProfile case final profile?) return profile;
+    final target = StreamGeometry.viewerEncoding(quality, requestedDesktopSize) ?? automaticStreamQuality;
+    return target.fps <= 60 ? target : (width: target.width, height: target.height, fps: 60);
+  }
 
   @override
   Widget buildSurface() => _media.buildSurface();

@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:stream_core/stream_core.dart';
 
+import 'peer_identity.dart';
+
 /// Display name and network endpoint of a visible host.
 typedef LanDevice = DiscoveredPeer;
 
@@ -24,7 +26,7 @@ final class LanDirectory {
   static final _devicePattern = RegExp(r'^[A-Za-z0-9_-]{22}$');
 
   /// Most recent announcement for each endpoint.
-  final _observations = <String, ({LanDevice device, DateTime seen, String? presence, String? deviceId})>{};
+  final _observations = <String, ({LanDevice device, DateTime seen, String? presence, String? deviceId, String? platform})>{};
 
   /// Recent departures that suppress delayed announcements.
   final _withdrawals = <(String, String?), DateTime>{};
@@ -64,6 +66,7 @@ final class LanDirectory {
             device: (name: name, address: address),
             seen: now,
             presence: generation,
+            platform: PeerIdentity.platform(fields['platform']),
             deviceId: switch (fields['deviceId']) {
               final String id when _devicePattern.hasMatch(id) => id,
               _ => null,
@@ -74,6 +77,12 @@ final class LanDirectory {
     } on FormatException {
       // Unrelated applications can send packets to this shared port.
     }
+  }
+
+  /// Display metadata only, never used for authorization.
+  String? platformFor(String address, DateTime now) {
+    _expire(now);
+    return _observations[address]?.platform;
   }
 
   /// Advertised identifier. Pairing authenticates the identity.
@@ -103,7 +112,7 @@ final class LanDirectory {
   }
 
   /// Encodes a public announcement without disclosing an invitation.
-  static Uint8List announce(String name, int port, {String? presence, String? deviceId}) {
+  static Uint8List announce(String name, int port, {String? presence, String? deviceId, String? platform}) {
     final safeName = name.replaceAll(_controlCharacters, ' ').trim();
     final displayName = [for (final point in safeName.runes.take(32)) String.fromCharCode(point)].join();
     return utf8.encode(
@@ -114,6 +123,7 @@ final class LanDirectory {
         'port': port,
         if (presence != null) 'presence': presence,
         if (deviceId != null) 'deviceId': deviceId,
+        if (platform != null) 'platform': platform,
       }),
     );
   }

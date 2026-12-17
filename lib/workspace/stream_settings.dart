@@ -84,11 +84,12 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
           children: [
             StreamProfileFields(
               initialProfile: _profile,
+              monitorFps: widget.controller.automaticStreamFps,
               desktopSize: _desktopSize,
               enabled: !_isApplying,
               onChanged: (video) => setState(() {
                 _profileIsValid = video.isValid;
-                _profile = video.resolve(_desktopSize);
+                _profile = video.resolve(_desktopSize, monitorFps: widget.controller.automaticStreamFps);
               }),
             ),
             SwitchListTile(

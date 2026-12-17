@@ -144,6 +144,22 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let values = call.arguments as? [String: Any] ?? [:]
     switch call.method {
+    case "viewerDisplay":
+      guard let screen = view?.window?.screen,
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+        let mode = CGDisplayCopyDisplayMode(number.uint32Value)
+      else {
+        result(nil)
+        return
+      }
+      // Some variable-rate modes report zero. Dart falls back to the Flutter display.
+      let hz = mode.refreshRate.isFinite ? Int(mode.refreshRate.rounded()) : 0
+      result(["width": mode.pixelWidth, "height": mode.pixelHeight, "refreshRate": hz])
+    case "announcePairingRequest":
+      // Restore the approval UI without moving keyboard focus to its buttons.
+      if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+      if !NSApp.isActive { _ = NSApp.requestUserAttention(.informationalRequest) }
+      result(nil)
     case "startBackgroundHosting":
       guard #available(macOS 13.0, *) else {
         result(hostError("system", "Screen capture requires macOS 13 or later."))
@@ -224,7 +240,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
       }
       let refreshRate = values["refreshRate"] as? Int ?? 60
       guard let width = values["width"] as? Int, let height = values["height"] as? Int,
-        [60, 90, 120].contains(refreshRate),
+        (60...240).contains(refreshRate),
         let pixelWidth = UInt32(exactly: width), let pixelHeight = UInt32(exactly: height),
         PunkVirtualDisplaySupportsGeometry(pixelWidth, pixelHeight)
       else {
@@ -275,7 +291,7 @@ final class DesktopChannels: NSObject, FlutterPlugin, FlutterStreamHandler {
     }
   }
 
-  /// Seals or opens installation data off the main thread.
+  /// Seals or opens pairing data off the main thread.
   private func transformTrustState(
     values: [String: Any], protecting: Bool, result: @escaping FlutterResult
   ) {

@@ -30,7 +30,7 @@ enum PunkVirtualDisplayHelper {
     guard arguments.count > 1, arguments[1] == argument else { return false }
     guard arguments.count == 5, let width = UInt32(arguments[2]),
       let height = UInt32(arguments[3]), let refreshRate = UInt32(arguments[4]),
-      [60, 90, 120].contains(refreshRate)
+      (60...240).contains(refreshRate)
     else { return true }
 
     autoreleasepool {

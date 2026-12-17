@@ -10,7 +10,7 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
-  String get renewTrust => 'Confirm trust for this computer again.';
+  String get renewTrust => 'Could not verify the pairing. If you recognize this computer, forget it and pair again.';
 
   @override
   String get connectFailed => 'Could not connect';
@@ -67,6 +67,26 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get enableHostingHint => 'Enable incoming connections on the other computer.';
+
+  @override
+  String forgetDevice(String name) {
+    return 'Forget $name';
+  }
+
+  @override
+  String forgetDeviceTitle(String name) {
+    return 'Forget $name?';
+  }
+
+  @override
+  String get forgetDeviceMessage =>
+      'This computer will remove the pairing and saved wake address. If this device is connected, its session will end. You’ll need to pair again next time.';
+
+  @override
+  String get forget => 'Forget';
+
+  @override
+  String get forgetFailed => 'Could not remove the pairing. Check access to secure storage and try again.';
 
   @override
   String deviceOptions(String name) {
@@ -139,18 +159,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get connectionRequest => 'Connection request';
 
   @override
-  String requestAccessFrom(String name) {
-    return '$name is requesting access to this computer.';
-  }
+  String get unknownPlatform => 'Unknown platform';
 
   @override
-  String get enterCode => 'Enter the code shown on the other computer.';
+  String get approvalAccess => 'Allow this device to view and control your screen? It can reconnect without approval while hosting is on.';
 
   @override
-  String get pairingCode => 'Pairing code';
-
-  @override
-  String get codeMismatch => 'The code does not match';
+  String get approvalHint => 'The device reports its own name and platform. Check its IP address and only allow requests you expect.';
 
   @override
   String get deny => 'Deny';
@@ -171,9 +186,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cancel => 'Cancel';
 
   @override
-  String get confirm => 'Confirm';
-
-  @override
   String get connecting => 'Connecting…';
 
   @override
@@ -189,9 +201,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get waitingApproval => 'Waiting for approval on the other computer.';
 
   @override
-  String get confirmPairing => 'Confirm pairing on this computer.';
-
-  @override
   String get pasteCode => 'Paste the one-time code from the computer accepting connections.';
 
   @override
@@ -204,13 +213,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addressHint => 'Leave blank to use the address in the code.';
 
   @override
-  String get pairOnOther => 'Enter the pairing code on the other computer.';
-
-  @override
-  String get lanOnly => 'Local network only';
-
-  @override
-  String get lanOnlyHint => 'Exclude VPN addresses when selecting a WebRTC route.';
+  String get pairOnOther => 'The other computer will ask for approval.';
 
   @override
   String get keyboardHint =>
@@ -277,7 +280,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String autoLimit(int value) {
-    return 'Auto · up to $value FPS';
+    return 'Auto · $value FPS';
   }
 
   @override
@@ -381,9 +384,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get customResolution => 'Custom resolution';
-
-  @override
-  String get matchRefresh => 'Match monitor refresh rate';
 
   @override
   String get desktopResolution => 'Desktop resolution';
@@ -571,7 +571,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get qualityRejected => 'The host could not apply the video settings. Try changing them when reconnecting.';
 
   @override
-  String get highFrameRate => '90 or 120 FPS requires native HEVC.';
+  String get highFrameRate => 'Rates above 60 FPS require native HEVC.';
 
   @override
   String get nativeResolution => 'Set the native HEVC resolution when connecting.';

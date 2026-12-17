@@ -63,6 +63,9 @@ final class MediaClientSession {
   /// Native decoder and texture for this session.
   _NativeHevcReceiver? _nativeHevc;
 
+  /// Fixed encoding selected in the authenticated HEVC answer.
+  StreamProfile? get nativeProfile => _nativeHevc?.profile;
+
   /// Whether negotiation must exclude non-TCP candidates.
   final bool _tcpOnly;
 

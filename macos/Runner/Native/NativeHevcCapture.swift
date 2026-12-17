@@ -158,7 +158,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
         (2...7680).contains(width), (2...7680).contains(height),
         width.isMultiple(of: 2), height.isMultiple(of: 2),
         width * height <= 3840 * 2160,
-        let fps = integer("fps"), (1...60).contains(fps) || fps == 90 || fps == 120,
+        let fps = integer("fps"), (1...240).contains(fps),
         let bitrate = integer("bitrate"), (1_000...100_000_000).contains(bitrate)
       else { return nil }
       self.displayID = displayID
@@ -201,7 +201,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
 
   /// Maximum concurrent encoder submissions.
   private var maximumInFlight: Int {
-    probeInFlight ?? (options.fps == 120 ? 4 : 3)
+    probeInFlight ?? (options.fps >= 120 ? 4 : 3)
   }
 
   /// Capture and compression totals for the current run.
@@ -414,7 +414,7 @@ private final class NativeHevcCapture: NSObject, SCStreamOutput, SCStreamDelegat
         (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue),
         (kVTCompressionPropertyKey_MaxFrameDelayCount, NSNumber(value: 1)),
       ]
-      if #available(macOS 15.0, *), options.fps == 120 {
+      if #available(macOS 15.0, *), options.fps >= 120 {
         // Per-frame spatial QP analysis can saturate the four-frame queue at 120 Hz.
         optional.append((
           kVTCompressionPropertyKey_SpatialAdaptiveQPLevel,

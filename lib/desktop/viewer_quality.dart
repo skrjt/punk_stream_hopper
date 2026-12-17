@@ -10,12 +10,15 @@ import 'desktop_client_session.dart';
 /// Serializes quality changes for one viewer. Closing detaches measurements
 /// and prevents late acknowledgements from reaching a subsequent session.
 final class ViewerQuality {
-  ViewerQuality(this._session, this._profile, {required this._onChanged}) {
+  ViewerQuality(this._session, this._profile, {this.monitorFps, required this._onChanged}) {
     _session.streamDiagnostics.addListener(_observe);
   }
 
   /// Short focus changes should not restart the encoder.
   static const _backgroundDelay = Duration(milliseconds: 450);
+
+  /// Display rate sampled at connection time, independent of resolution.
+  final int? monitorFps;
 
   /// Target of all profile changes for this lifetime.
   final StreamingSession _session;
@@ -56,8 +59,24 @@ final class ViewerQuality {
   /// Whether the reduced profile has been requested and is still desired.
   bool get backgroundRequested => _reduce && _backgroundRequested;
 
+  /// Negotiated Auto target before congestion control.
+  int get automaticFps => _encoding(null).fps;
+
   /// Applied limit in automatic mode.
-  int? get automaticLimit => _profile == null ? _appliedLimit : null;
+  int? get automaticLimit => _profile == null ? _desiredCeiling(_appliedLimit) : null;
+
+  int _desiredCeiling(int? limit) => limit == null ? automaticFps : math.min(limit, automaticFps);
+
+  /// Profile used by diagnostics after accounting for the viewer display.
+  StreamProfile get target => _encoding(_profile);
+
+  /// Keep Auto within the viewer's refresh rate on focus and network recovery.
+  StreamProfile _encoding(StreamProfile? profile) {
+    final encoding = _session.encodingProfile(profile);
+    final rate = monitorFps;
+    if (profile != null || rate == null || rate >= encoding.fps) return encoding;
+    return (width: encoding.width, height: encoding.height, fps: rate);
+  }
 
   /// Limit to apply on the next foreground update.
   int? get _desiredLimit => _profile == null ? _automatic.limit : null;
@@ -80,7 +99,7 @@ final class ViewerQuality {
   /// applied resolution when the source could not satisfy the request.
   Future<StreamDesktopSize?> select(StreamProfile? profile) => _operations.synchronized(() async {
     if (_closed) return null;
-    final encoding = _session.encodingProfile(profile);
+    final encoding = _encoding(profile);
     final background = _reduce;
     if (background) _backgroundRequested = true;
     final applied = await _session.updateStreamProfile(background ? _background(encoding) : encoding);
@@ -114,8 +133,8 @@ final class ViewerQuality {
     final background = _reduce;
     final limit = _desiredLimit;
     if (background == _backgroundRequested && (background || limit == _appliedLimit)) return;
-    final encoding = _session.encodingProfile(_profile);
-    final target = limit == null ? encoding : (width: encoding.width, height: encoding.height, fps: limit);
+    final encoding = _encoding(_profile);
+    final target = limit == null ? encoding : (width: encoding.width, height: encoding.height, fps: math.min(limit, encoding.fps));
     if (background) {
       _backgroundRequested = true;
       _onChanged();

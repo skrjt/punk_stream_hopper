@@ -1,16 +1,16 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show MissingPluginException, PlatformException;
 import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../desktop/desktop_controller.dart';
 import '../desktop/viewer_display.dart';
 import '../l10n/strings.dart';
+import 'device_platform_icon.dart';
 import 'stream_profile_fields.dart';
 import 'workspace_panel.dart';
 
-/// Connection settings and interactive code verification.
+/// Connection settings and pending host approval.
 class PairingDialog extends StatefulWidget {
   const PairingDialog({required this.controller, required this.device, super.key});
 
@@ -35,17 +35,12 @@ class _PairingDialogState extends State<PairingDialog> {
   /// Whether a connection attempt is awaiting completion.
   bool _isConnecting = false;
 
-  /// Code to compare on the host.
-  String? _pairingCode;
-
-  /// Decision awaited by the current pairing attempt.
-  Completer<bool>? _confirmation;
+  /// Only older hosts require a code. New hosts prompt immediately.
+  String? _approval;
+  Completer<void>? _cancellation;
 
   /// Failure shown alongside editable settings.
   String? _errorMessage;
-
-  /// Whether both peers must use the selected local route.
-  bool _lanOnly = false;
 
   /// Explicit desktop dimensions or null for viewer sizing.
   StreamDesktopSize? _desktopSize;
@@ -59,13 +54,8 @@ class _PairingDialogState extends State<PairingDialog> {
   /// Native mode of the display containing the viewer window.
   ViewerMonitor? _viewerMonitor;
 
-  /// Supported frame rate closest to the monitor refresh rate.
-  int? get _monitorFps => switch (_viewerMonitor?.refreshRate) {
-    final rate? when rate >= 119 => 120,
-    final rate? when rate >= 89 => 90,
-    final rate? when rate > 1 => 60,
-    _ => null,
-  };
+  /// Resolve the exact refresh rate independently of the chosen resolution.
+  int get _monitorFps => ViewerDisplay.refreshRate(View.of(context), monitor: _viewerMonitor);
 
   /// Whether the active resolution fields allow submission.
   bool get _hasValidSizes => _desktopSizeIsValid && _video.isValid;
@@ -87,24 +77,15 @@ class _PairingDialogState extends State<PairingDialog> {
 
   /// Queries native display geometry while retaining Flutter sizing on failure.
   Future<void> _refreshViewerMonitor() async {
-    final read = widget.controller.readMonitor;
-    if (read == null) return;
     final connecting = _isConnecting;
-    ViewerMonitor? monitor;
-    try {
-      monitor = await read();
-    } on MissingPluginException {
-      // Use Flutter display dimensions when the native query is unavailable.
-    } on PlatformException {
-      // The window's monitor may have disappeared.
-    }
+    final monitor = await ViewerDisplay.read(widget.controller.readMonitor);
     if (!mounted || connecting != _isConnecting || _viewerMonitor == monitor) return;
     setState(() => _viewerMonitor = monitor);
   }
 
   @override
   void dispose() {
-    _confirmation?.complete(false);
+    _cancelPending();
     _invitation.dispose();
     _address.dispose();
     super.dispose();
@@ -119,16 +100,17 @@ class _PairingDialogState extends State<PairingDialog> {
       content: SizedBox(width: 440, child: _buildFields(context)),
       actions: [
         TextButton(
-          onPressed: _confirmation != null
-              ? _cancelConfirmation
+          onPressed: _approval != null
+              ? () {
+                  _cancelPending();
+                  _close();
+                }
               : _isConnecting
               ? null
               : _close,
           child: Text(context.strings.cancel),
         ),
-        if (_confirmation != null)
-          FilledButton(onPressed: () => _completeConfirmation(true), child: Text(context.strings.confirm))
-        else
+        if (_approval == null)
           ValueListenableBuilder(
             valueListenable: _invitation,
             builder: (context, value, _) => FilledButton.icon(
@@ -154,6 +136,22 @@ class _PairingDialogState extends State<PairingDialog> {
   /// Collects endpoint, display and transport choices.
   Widget _buildFields(BuildContext context) {
     final theme = Theme.of(context);
+    if (_approval case final legacyCode?) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox.square(dimension: 32, child: CircularProgressIndicator(strokeWidth: 3)),
+          const SizedBox(height: 18),
+          Text(context.strings.waitingApproval, textAlign: TextAlign.center, style: theme.textTheme.titleMedium),
+          if (widget.device case final device?) ...[const SizedBox(height: 6), Text(device.name)],
+          if (legacyCode.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(context.strings.enterOnOther),
+            SelectableText(legacyCode, style: theme.textTheme.headlineSmall),
+          ],
+        ],
+      );
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -161,19 +159,13 @@ class _PairingDialogState extends State<PairingDialog> {
         if (widget.device case final device?) ...[
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: WorkspaceIcon(icon: Icons.computer_outlined, color: theme.colorScheme.primary),
+            leading: DevicePlatformIcon(widget.controller.platformFor(device.address)),
             title: Text(device.name),
             subtitle: Text(device.address),
           ),
           const SizedBox(height: 8),
         ],
-        if (_pairingCode case final code?) ...[
-          Text(context.strings.enterOnOther),
-          const SizedBox(height: 8),
-          SelectableText(code, style: theme.textTheme.headlineSmall),
-          const SizedBox(height: 8),
-          Text(_confirmation == null ? context.strings.waitingApproval : context.strings.confirmPairing),
-        ] else if (_useInvitation) ...[
+        if (_useInvitation) ...[
           Text(context.strings.pasteCode),
           const SizedBox(height: 17),
           TextField(
@@ -224,17 +216,9 @@ class _PairingDialogState extends State<PairingDialog> {
           key: const ValueKey('connectionStreamProfile'),
           desktopSize: _desktopSizeIsValid ? _desktopSize : null,
           enabled: !_isConnecting,
-          allowHighFrameRate: widget.controller.readMonitor != null,
+          allowHighFrameRate: true,
           monitorFps: _monitorFps,
           onChanged: (video) => setState(() => _video = video),
-        ),
-        const SizedBox(height: 14),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(context.strings.lanOnly),
-          subtitle: Text(context.strings.lanOnlyHint),
-          value: _lanOnly,
-          onChanged: _isConnecting ? null : (enabled) => setState(() => _lanOnly = enabled ?? false),
         ),
         if (_errorMessage case final message?) ...[const SizedBox(height: 12), WorkspaceMessage(message: message)],
       ],
@@ -247,13 +231,14 @@ class _PairingDialogState extends State<PairingDialog> {
     if (_isConnecting || !_hasValidSizes || (_useInvitation && invitation.isEmpty)) {
       return;
     }
+    final cancellation = _cancellation = Completer<void>();
     setState(() {
       _isConnecting = true;
       _errorMessage = null;
     });
     try {
       // The window can move to another monitor while the dialog is open.
-      if (_desktopSize == null || _video.matchMonitorRate) await _refreshViewerMonitor();
+      if (_desktopSize == null || _video.fps == null) await _refreshViewerMonitor();
       if (!mounted) return;
       final desktopSize = _desktopSize ?? _viewerDesktopSize();
       final profile = _video.resolve(desktopSize, monitorFps: _monitorFps);
@@ -261,25 +246,29 @@ class _PairingDialogState extends State<PairingDialog> {
         await widget.controller.connect(
           _applyAddress(invitation),
           profile: profile,
+          monitorFps: _monitorFps,
           desktopSize: desktopSize,
-          lanOnly: _lanOnly,
-          confirm: _confirmPairing,
+          confirm: _requestApproval,
+          cancelPairing: cancellation.future,
         );
       } else {
         await widget.controller.connectDiscovered(
           widget.device!.address,
           profile: profile,
+          monitorFps: _monitorFps,
           desktopSize: desktopSize,
-          lanOnly: _lanOnly,
-          confirm: _confirmPairing,
+          confirm: _requestApproval,
+          cancelPairing: cancellation.future,
         );
       }
-      if (!mounted) return;
-      if (widget.controller.isConnected) {
+      if (!mounted || _cancellation != cancellation) return;
+      _cancellation = null;
+      final status = widget.controller.statusMessage;
+      if (widget.controller.isConnected || status?.isApprovalTimeout == true) {
         _close();
         return;
       }
-      _showError(widget.controller.statusMessage?.describe(context.strings) ?? context.strings.connectFailed);
+      _showError(status?.describe(context.strings) ?? context.strings.connectFailed);
     } on FormatException {
       if (mounted) _showError(context.strings.invalidInvitation);
     } on Exception {
@@ -290,29 +279,16 @@ class _PairingDialogState extends State<PairingDialog> {
   /// Resolves physical pixel dimensions within the desktop budget.
   StreamDesktopSize _viewerDesktopSize() => ViewerDisplay.desktop(View.of(context), monitor: _viewerMonitor);
 
-  /// Displays a code and waits for the viewer's decision.
-  Future<bool> _confirmPairing(String code) async {
-    if (!mounted || !_isConnecting || _confirmation != null) return false;
-    final confirmation = Completer<bool>();
-    setState(() {
-      _pairingCode = code;
-      _confirmation = confirmation;
-    });
-    return confirmation.future;
+  /// The request button is the viewer's consent. No second confirmation.
+  Future<bool> _requestApproval(String legacyCode) async {
+    if (!mounted || !_isConnecting || _cancellation == null) return false;
+    setState(() => _approval = legacyCode);
+    return true;
   }
 
-  /// Resolves the pending code comparison once.
-  void _completeConfirmation(bool approved) {
-    final confirmation = _confirmation;
-    if (confirmation == null) return;
-    setState(() => _confirmation = null);
-    confirmation.complete(approved);
-  }
-
-  /// Rejects pending approval and dismisses the dialog.
-  void _cancelConfirmation() {
-    _completeConfirmation(false);
-    _close();
+  void _cancelPending() {
+    _cancellation?.complete();
+    _cancellation = null;
   }
 
   /// Dismisses this route without popping another dialog above it.
@@ -345,10 +321,10 @@ class _PairingDialogState extends State<PairingDialog> {
 
   /// Ends confirmation and restores editing after a failed attempt.
   void _showError(String message) {
-    _completeConfirmation(false);
+    _cancellation = null;
     setState(() {
       _isConnecting = false;
-      _pairingCode = null;
+      _approval = null;
       _errorMessage = message;
     });
   }

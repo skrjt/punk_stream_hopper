@@ -56,7 +56,6 @@ void main() {
       final learned = <(String, String)>[];
       final target = WakeOnLan.parse('02:11:22:33:44:55')!;
       LanTrustedPeer? savedHost;
-      String? displayedCode;
       var approvals = 0;
       final host = await SignalHost.open(
         bindAddress: InternetAddress.loopbackIPv4,
@@ -71,7 +70,7 @@ void main() {
             trustedViewers[peer.id] = peer;
           },
           approve: (request) async {
-            expect(request.code, displayedCode);
+            expect(request.address, InternetAddress.loopbackIPv4.address);
             approvals++;
             return true;
           },
@@ -89,7 +88,7 @@ void main() {
             manualInvitation: manualInvitation,
             confirm: (code) async {
               expect(trusted, isNull);
-              displayedCode = code;
+              expect(code, isEmpty);
               return true;
             },
             saveTrusted: (peer) async {
@@ -131,6 +130,62 @@ void main() {
       expect(await SignalClient.sendOffer(legacy, 'legacy'), 'answer legacy');
       expect(learned, hasLength(2));
       expect(approvals, 1);
+
+      expect(host.revokeViewer('unrelated'), isFalse);
+      expect(host.revokeViewer(viewerId), isTrue);
+      expect(host.rearm(), isTrue);
+      final issued = await connect(trusted: savedHost);
+      final publicCode = host.invitation.code;
+      trustedViewers.remove(viewerId);
+      expect(host.revokeViewer(viewerId), isFalse);
+      expect(host.invitation.code, publicCode);
+      await expectLater(
+        SignalClient.sendOffer(issued, 'revoked'),
+        throwsA(isA<SignalException>().having((e) => e.status, 'status', HttpStatus.forbidden)),
+      );
+      await expectLater(
+        connect(trusted: savedHost),
+        throwsA(isA<LanPairingException>().having((e) => e.savedPairingRejected, 'savedPairingRejected', true)),
+      );
+      final repaired = await connect();
+      expect(await SignalClient.sendOffer(repaired, 'repaired'), 'answer repaired');
+      expect(approvals, 2);
+    });
+
+    test('Revoking a viewer during negotiation prevents returning the answer', () async {
+      final started = Completer<void>();
+      final answer = Completer<String>();
+      final viewerId = base64UrlEncode(List.filled(16, 2)).substring(0, 22);
+      final host = await SignalHost.open(
+        bindAddress: InternetAddress.loopbackIPv4,
+        advertisedAddress: '127.0.0.1',
+        onOffer: (_, _) {
+          started.complete();
+          return answer.future;
+        },
+        pairing: (
+          deviceId: base64UrlEncode(List.filled(16, 1)).substring(0, 22),
+          deviceName: 'Host',
+          findTrusted: (_) => null,
+          saveTrusted: (_) async {},
+          approve: (_) async => true,
+        ),
+      );
+      addTearDown(host.close);
+      Future<PairingInvitation> pair() => LanPairingClient.request(
+        address: host.invitation.endpoint.host,
+        port: host.invitation.endpoint.port,
+        deviceId: viewerId,
+        name: 'Viewer',
+        confirm: (_) async => true,
+        saveTrusted: (_) async {},
+      );
+      final pending = SignalClient.sendOffer(await pair(), 'offer');
+      await started.future;
+      expect(host.revokeViewer(viewerId), isTrue);
+      answer.complete('revoked answer');
+      await expectLater(pending, throwsA(isA<SignalException>().having((e) => e.status, 'status', HttpStatus.forbidden)));
+      await pair();
     });
 
     test('Exchanges an offer and verifies the loopback answer', () async {
@@ -551,6 +606,13 @@ void main() {
       expect(await SignalClient.sendOffer(invitation, 'offer', displayMode: StreamDisplayMode.primary), 'answer');
     });
 
+    test('Signs and preserves non-preset monitor rates', () async {
+      for (final fps in [50, 75, 100, 144, 165, 240]) {
+        final host = await _Signal.open((_, profile) async => 'answer ${profile!.fps}');
+        expect(await SignalClient.sendOffer(host.invitation, 'offer', profile: (width: 1920, height: 1080, fps: fps)), 'answer $fps');
+      }
+    });
+
     test('Validates profile ranges before connection and capture', () async {
       var offers = 0;
       final host = await _Signal.open((_, _) async => 'answer ${++offers}');
@@ -560,7 +622,7 @@ void main() {
         (width: 3842, height: 2160, fps: 60),
         (width: 1921, height: 1080, fps: 60),
         (width: 3840, height: 2162, fps: 60),
-        (width: 1920, height: 1080, fps: 61),
+        (width: 1920, height: 1080, fps: 241),
         (width: 0, height: 1080, fps: 30),
         (width: 1920, height: 1080, fps: 0),
       ];

@@ -498,7 +498,7 @@ class DesktopControls final : public flutter::Plugin {
     const auto fps = IntegerField(arguments, "fps");
     if (!width || *width < 2 || *width > 7680 || *width % 2 != 0 ||
         !height || *height < 2 || *height > 7680 || *height % 2 != 0 ||
-        *width * *height > 3840 * 2160 || !fps || *fps < 1 || *fps > 120) {
+        *width * *height > 3840 * 2160 || !fps || *fps < 1 || *fps > 240) {
       return InvalidArguments(result);
     }
     Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;

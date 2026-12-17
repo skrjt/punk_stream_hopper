@@ -5,40 +5,26 @@ import '../l10n/strings.dart';
 
 /// Preset and editable desktop resolutions.
 enum _Resolution {
-  /// Use the current display dimensions.
+  // Ascending width, then height. Contextual choices stay at the end.
+  hd((width: 1920, height: 1080)),
+  ultrawideSmall((width: 2560, height: 720)),
+  qhd((width: 2560, height: 1440)),
+  ultrawideMedium((width: 3840, height: 1080)),
+  uhd((width: 3840, height: 2160)),
+  ultrawide4096((width: 4096, height: 1152)),
+  ultrawideLarge((width: 5120, height: 1440)),
   automatic(null),
-
-  /// Full HD widescreen.
-  hd('1080p', (width: 1920, height: 1080)),
-
-  /// Quad HD widescreen.
-  qhd('1440p', (width: 2560, height: 1440)),
-
-  /// Ultra HD widescreen.
-  uhd('4K', (width: 3840, height: 2160)),
-
-  /// Dual QHD ultrawide.
-  ultrawideLarge('5120 × 1440', (width: 5120, height: 1440)),
-
-  /// 4096-pixel ultrawide.
-  ultrawide4096('4096 × 1152', (width: 4096, height: 1152)),
-
-  /// Dual Full HD ultrawide.
-  ultrawideMedium('3840 × 1080', (width: 3840, height: 1080)),
-
-  /// 2560-pixel ultrawide.
-  ultrawideSmall('2560 × 720', (width: 2560, height: 720)),
-
-  /// Enter a custom pixel size.
   custom(null);
 
-  const _Resolution(this.label, [this.size]);
+  const _Resolution(this.size);
 
-  /// Preset caption or null for context-specific automatic text.
-  final String? label;
-
-  /// Fixed dimensions when the preset defines them.
   final StreamDesktopSize? size;
+
+  String label(BuildContext context, String automaticLabel) => switch (this) {
+    automatic => automaticLabel,
+    custom => context.strings.customResolution,
+    _ => '${size!.width}x${size!.height}',
+  };
 
   /// Selects the matching preset or keeps custom dimensions editable.
   static _Resolution forSize(StreamDesktopSize? size) {
@@ -49,11 +35,8 @@ enum _Resolution {
 
 /// Frame rate choices for the video encoder.
 enum _FrameRate {
-  /// Adapt to network conditions.
+  /// Use the viewer monitor refresh rate when connecting.
   automatic(null),
-
-  /// Follow the viewer monitor refresh rate.
-  monitor(null),
 
   /// 30 frames per second.
   fps30(30),
@@ -69,13 +52,12 @@ enum _FrameRate {
 
   const _FrameRate(this.fps);
 
-  /// Fixed FPS or null for a contextual choice.
+  /// Requested cadence and maximum output rate, or null to match the monitor.
   final int? fps;
 
   /// Caption shown in the frame rate selector.
   String label(BuildContext context) => switch (this) {
     automatic => context.strings.automatic,
-    monitor => context.strings.matchRefresh,
     _ => '$fps FPS',
   };
 }
@@ -85,7 +67,7 @@ typedef _ResolutionSelection = ({StreamDesktopSize? size, bool isValid});
 
 /// Video settings before resolving automatic dimensions.
 class StreamProfileSelection {
-  const StreamProfileSelection({this.size, this.fps, this.matchMonitorRate = false, this.isValid = true});
+  const StreamProfileSelection({this.size, this.fps, this.isValid = true});
 
   /// Explicit video bounds in pixels.
   final StreamDesktopSize? size;
@@ -93,17 +75,13 @@ class StreamProfileSelection {
   /// Explicit frame rate in frames per second.
   final int? fps;
 
-  /// Follow the monitor containing the viewer when the connection starts.
-  final bool matchMonitorRate;
-
   /// Whether custom input satisfies the stream constraints.
   final bool isValid;
 
   /// Resolves a manual profile or returns null for fully automatic quality.
   StreamProfile? resolve(StreamDesktopSize? desktop, {int? monitorFps}) {
-    final requestedRate = matchMonitorRate ? monitorFps : fps;
-    if (size == null && requestedRate == null) return null;
-    final rate = requestedRate ?? automaticStreamProfile.fps;
+    if (size == null && fps == null) return null;
+    final rate = fps ?? monitorFps ?? automaticStreamProfile.fps;
     final resolution = size;
     if (resolution == null) {
       return StreamGeometry.viewerProfile(
@@ -216,12 +194,11 @@ class _StreamProfileFieldsState extends State<StreamProfileFields> {
       isExpanded: true,
       items: [
         for (final rate in _FrameRate.values)
-          if (rate == _frameRate ||
-              (rate == _FrameRate.monitor ? widget.monitorFps != null : widget.allowHighFrameRate || (rate.fps ?? 0) <= 60))
+          if (rate == _frameRate || widget.allowHighFrameRate || (rate.fps ?? 0) <= 60)
             DropdownMenuItem(
               value: rate,
               child: Text(
-                rate == _FrameRate.monitor && widget.monitorFps != null
+                rate == _FrameRate.automatic && widget.monitorFps != null
                     ? '${rate.label(context)} (${widget.monitorFps} FPS)'
                     : rate.label(context),
               ),
@@ -238,14 +215,7 @@ class _StreamProfileFieldsState extends State<StreamProfileFields> {
   );
 
   /// Publishes a complete draft with the monitor rate resolved.
-  void _notify() => widget.onChanged(
-    StreamProfileSelection(
-      size: _resolution.size,
-      fps: _frameRate.fps,
-      matchMonitorRate: _frameRate == _FrameRate.monitor,
-      isValid: _resolution.isValid,
-    ),
-  );
+  void _notify() => widget.onChanged(StreamProfileSelection(size: _resolution.size, fps: _frameRate.fps, isValid: _resolution.isValid));
 }
 
 /// Shared resolution editor for desktop and video dimensions.
@@ -333,10 +303,7 @@ class _ResolutionFieldsState extends State<_ResolutionFields> {
         for (final option in _Resolution.values)
           DropdownMenuItem(
             value: option,
-            child: Text(
-              option == _Resolution.custom ? context.strings.customResolution : option.label ?? widget.automaticLabel,
-              overflow: TextOverflow.ellipsis,
-            ),
+            child: Text(option.label(context, widget.automaticLabel), overflow: TextOverflow.ellipsis),
           ),
       ],
       onChanged: widget.enabled

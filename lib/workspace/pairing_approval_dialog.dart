@@ -1,64 +1,49 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:stream_core/stream_core.dart';
 
 import '../l10n/strings.dart';
+import 'device_platform_icon.dart';
+import 'workspace_panel.dart';
 
-/// Asks the host to match a code before approving a viewer.
-class PairingApprovalDialog extends StatefulWidget {
+/// The host explicitly grants screen viewing, input and future reconnection.
+class PairingApprovalDialog extends StatelessWidget {
   const PairingApprovalDialog({required this.request, super.key});
 
-  /// Viewer name and expected verification code.
   final PairingRequest request;
 
   @override
-  State<PairingApprovalDialog> createState() => _PairingApprovalDialogState();
-}
-
-/// Holds the host's entry only while this prompt is open.
-class _PairingApprovalDialogState extends State<PairingApprovalDialog> {
-  /// Digits entered by the host.
-  String _code = '';
-
-  @override
   Widget build(BuildContext context) {
-    final request = widget.request;
-    final matches = _code == request.code;
+    final strings = context.strings;
+    final theme = Theme.of(context);
     return PopScope(
       canPop: false,
       child: AlertDialog(
-        title: Text(context.strings.connectionRequest),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(context.strings.requestAccessFrom(request.name)),
-            const SizedBox(height: 12),
-            Text(context.strings.enterCode),
-            const SizedBox(height: 8),
-            TextField(
-              autofocus: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              keyboardType: TextInputType.number,
-              textInputAction: TextInputAction.go,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(6)],
-              onChanged: (value) => setState(() => _code = value),
-              onSubmitted: (value) {
-                if (value == request.code) {
-                  Navigator.of(context).pop(true);
-                }
-              },
-              decoration: InputDecoration(
-                labelText: context.strings.pairingCode,
-                errorText: _code.length == 6 && !matches ? context.strings.codeMismatch : null,
+        scrollable: true,
+        title: Text(strings.connectionRequest),
+        content: SizedBox(
+          width: 404,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              WorkspaceTile(
+                child: ListTile(
+                  leading: DevicePlatformIcon(request.platform),
+                  titleAlignment: ListTileTitleAlignment.center,
+                  title: Text(request.name, style: theme.textTheme.titleMedium),
+                  subtitle: Text('${platformLabel(request.platform) ?? strings.unknownPlatform}  ·  ${request.address}'),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 16),
+              Text(strings.approvalAccess),
+              const SizedBox(height: 10),
+              Text(strings.approvalHint, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            ],
+          ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(context.strings.deny)),
-          FilledButton(onPressed: matches ? () => Navigator.of(context).pop(true) : null, child: Text(context.strings.allow)),
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(strings.deny)),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: Text(strings.allow)),
         ],
       ),
     );

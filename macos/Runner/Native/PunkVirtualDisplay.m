@@ -68,7 +68,7 @@ BOOL PunkVirtualDisplaySupportsGeometry(uint32_t pixelWidth, uint32_t pixelHeigh
                                 refreshRate:(uint32_t)refreshRate
                                       error:(NSError **)error {
   if (!PunkVirtualDisplaySupportsGeometry(pixelWidth, pixelHeight) ||
-      (refreshRate != 60 && refreshRate != 90 && refreshRate != 120)) {
+      (refreshRate < 60 || refreshRate > 240)) {
     return fail(error, 1, @"Unsupported virtual display resolution.");
   }
 
